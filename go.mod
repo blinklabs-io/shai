@@ -8,7 +8,7 @@ require (
 	github.com/blinklabs-io/bursa v0.28.0
 	github.com/blinklabs-io/dingo v0.94.2
 	github.com/blinklabs-io/gouroboros v0.221.0
-	github.com/blinklabs-io/ouroboros-mock v0.21.3
+	github.com/blinklabs-io/ouroboros-mock v0.22.0
 	github.com/dgraph-io/badger/v4 v4.9.6
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 	github.com/kelseyhightower/envconfig v1.4.0
@@ -48,7 +48,7 @@ require (
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.25.0 // indirect
 	github.com/blinklabs-io/go-bip39 v0.2.1 // indirect
-	github.com/blinklabs-io/plutigo v0.13.0 // indirect
+	github.com/blinklabs-io/plutigo v0.13.1 // indirect
 	github.com/btcsuite/btcd/btcec/v2 v2.5.1 // indirect
 	github.com/btcsuite/btcd/btcutil v1.2.0 // indirect
 	github.com/btcsuite/btcd/chaincfg/chainhash v1.2.0 // indirect
