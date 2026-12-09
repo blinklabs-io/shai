@@ -433,7 +433,7 @@ func TestGeniusYieldPartialOrderDatumUnmarshal(t *testing.T) {
 		endTime,          // podEnd
 		uint64(3),        // podPartialFills
 		uint64(2000000),  // podMakerLovelaceFlatFee
-		uint64(100000),   // podMakerOfferedPercentFee
+		uint64(100000),   // podTakerLovelaceFlatFee
 		containedFee,     // podContainedFee
 		uint64(7500000),  // podContainedPayment
 	})
@@ -1050,8 +1050,8 @@ func TestGeniusYieldParseMainnetOrderDatum(t *testing.T) {
 	if got, want := order.MakerLovelaceFlatFee, uint64(1000000); got != want {
 		t.Errorf("MakerLovelaceFlatFee = %d, want %d", got, want)
 	}
-	if got, want := order.MakerOfferedPercentFee, uint64(1000000); got != want {
-		t.Errorf("MakerOfferedPercentFee = %d, want %d", got, want)
+	if got, want := order.TakerLovelaceFlatFee, uint64(1000000); got != want {
+		t.Errorf("TakerLovelaceFlatFee = %d, want %d", got, want)
 	}
 	if got, want := order.ContainedLovelaceFee, uint64(1000000); got != want {
 		t.Errorf("ContainedLovelaceFee = %d, want %d", got, want)

@@ -60,7 +60,7 @@ func GetOrderPaymentCredentials() []string {
 //	    , podEnd :: Maybe POSIXTime
 //	    , podPartialFills :: Integer
 //	    , podMakerLovelaceFlatFee :: Integer
-//	    , podMakerOfferedPercentFee :: Integer
+//	    , podTakerLovelaceFlatFee :: Integer
 //	    , podContainedFee :: ContainedFee
 //	    , podContainedPayment :: Integer
 //	    }
@@ -71,21 +71,21 @@ func GetOrderPaymentCredentials() []string {
 type PartialOrderDatum struct {
 	cbor.StructAsArray
 	cbor.DecodeStoreCbor
-	OwnerKey               []byte        // PubKeyHash for cancellation
-	OwnerAddr              Address       // Address for payments
-	OfferedAsset           Asset         // Asset being offered
-	OfferedOriginalAmount  uint64        // Original units offered
-	OfferedAmount          uint64        // Current units offered
-	AskedAsset             Asset         // Asset wanted as payment
-	Price                  Rational      // Price per unit (num/denom)
-	NFT                    []byte        // TokenName identifying this order
-	Start                  OptionalPOSIX // Optional start time
-	End                    OptionalPOSIX // Optional end time
-	PartialFills           uint64        // Number of partial fills
-	MakerLovelaceFlatFee   uint64        // Flat fee in lovelace
-	MakerOfferedPercentFee uint64        // Offered-asset maker fee units
-	ContainedFee           ContainedFee  // Fee tracking
-	ContainedPayment       uint64        // Payment tracking
+	OwnerKey              []byte        // PubKeyHash for cancellation
+	OwnerAddr             Address       // Address for payments
+	OfferedAsset          Asset         // Asset being offered
+	OfferedOriginalAmount uint64        // Original units offered
+	OfferedAmount         uint64        // Current units offered
+	AskedAsset            Asset         // Asset wanted as payment
+	Price                 Rational      // Price per unit (num/denom)
+	NFT                   []byte        // TokenName identifying this order
+	Start                 OptionalPOSIX // Optional start time
+	End                   OptionalPOSIX // Optional end time
+	PartialFills          uint64        // Number of partial fills
+	MakerLovelaceFlatFee  uint64        // Flat fee in lovelace
+	TakerLovelaceFlatFee  uint64        // Flat fee in lovelace per fill
+	ContainedFee          ContainedFee  // Fee tracking
+	ContainedPayment      uint64        // Payment tracking
 }
 
 func (d *PartialOrderDatum) UnmarshalCBOR(cborData []byte) error {

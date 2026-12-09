@@ -48,13 +48,13 @@ type OrderState struct {
 	UpdatedAt      time.Time          `json:"updatedAt"`
 
 	// Fee and datum fields preserved for partial fill updates
-	NFT                    []byte `json:"nft"`
-	MakerLovelaceFlatFee   uint64 `json:"makerLovelaceFlatFee"`
-	MakerOfferedPercentFee uint64 `json:"makerOfferedPercentFee"`
-	ContainedLovelaceFee   uint64 `json:"containedLovelaceFee"`
-	ContainedOfferedFee    uint64 `json:"containedOfferedFee"`
-	ContainedAskedFee      uint64 `json:"containedAskedFee"`
-	ContainedPayment       uint64 `json:"containedPayment"`
+	NFT                  []byte `json:"nft"`
+	MakerLovelaceFlatFee uint64 `json:"makerLovelaceFlatFee"`
+	TakerLovelaceFlatFee uint64 `json:"takerLovelaceFlatFee"`
+	ContainedLovelaceFee uint64 `json:"containedLovelaceFee"`
+	ContainedOfferedFee  uint64 `json:"containedOfferedFee"`
+	ContainedAskedFee    uint64 `json:"containedAskedFee"`
+	ContainedPayment     uint64 `json:"containedPayment"`
 }
 
 // Key returns a unique identifier for this order state
@@ -141,13 +141,13 @@ func (p *Parser) ParseOrderDatum(
 		Timestamp:      timestamp,
 		UpdatedAt:      timestamp,
 
-		NFT:                    orderDatum.NFT,
-		MakerLovelaceFlatFee:   orderDatum.MakerLovelaceFlatFee,
-		MakerOfferedPercentFee: orderDatum.MakerOfferedPercentFee,
-		ContainedLovelaceFee:   orderDatum.ContainedFee.LovelaceFee,
-		ContainedOfferedFee:    orderDatum.ContainedFee.OfferedFee,
-		ContainedAskedFee:      orderDatum.ContainedFee.AskedFee,
-		ContainedPayment:       orderDatum.ContainedPayment,
+		NFT:                  orderDatum.NFT,
+		MakerLovelaceFlatFee: orderDatum.MakerLovelaceFlatFee,
+		TakerLovelaceFlatFee: orderDatum.TakerLovelaceFlatFee,
+		ContainedLovelaceFee: orderDatum.ContainedFee.LovelaceFee,
+		ContainedOfferedFee:  orderDatum.ContainedFee.OfferedFee,
+		ContainedAskedFee:    orderDatum.ContainedFee.AskedFee,
+		ContainedPayment:     orderDatum.ContainedPayment,
 	}
 	state.IsActive = state.ActiveAt(timestamp)
 
