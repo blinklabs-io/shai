@@ -199,17 +199,16 @@ func TestMainnetButaneProfileIsWired(t *testing.T) {
 			ProfileTypeSynthetics,
 		)
 	}
-	if profile.InterceptSlot == 0 {
-		t.Fatal("butane intercept slot must be non-zero")
-	}
-	if strings.Trim(profile.InterceptHash, "0") == "" {
-		t.Fatal("butane intercept hash must not be the zero hash")
-	}
-	if len(profile.InterceptHash) != 64 {
+	// Mainnet block 10409939, which precedes the first pointers.spend
+	// transaction.
+	if profile.InterceptSlot != 126083269 {
 		t.Fatalf(
-			"unexpected intercept hash length: got %d want 64",
-			len(profile.InterceptHash),
+			"unexpected intercept slot: got %d want 126083269",
+			profile.InterceptSlot,
 		)
+	}
+	if profile.InterceptHash != "64818ae4aab96778eae64cc140b13875f42b9b9f432e755f89dafaeadc1c8ee3" {
+		t.Fatalf("unexpected intercept hash: got %q", profile.InterceptHash)
 	}
 
 	synthCfg, ok := profile.Config.(SyntheticsProfileConfig)

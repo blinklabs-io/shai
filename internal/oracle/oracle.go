@@ -594,6 +594,22 @@ func (o *Oracle) handleRollback(evt event.RollbackEvent) error {
 		"blockHash", evt.BlockHash,
 	)
 	firstInvalidSlot := firstRolledBackSlot(evt.SlotNumber)
+	network := config.GetConfig().Network
+	protocol := o.protocol()
+
+	var errs []error
+	if o.storage != nil {
+		pendingSlot, err := o.storage.beginRollback(
+			network,
+			protocol,
+			firstInvalidSlot,
+		)
+		if err != nil {
+			errs = append(errs, err)
+		} else {
+			firstInvalidSlot = pendingSlot
+		}
+	}
 
 	// Collect pool IDs to invalidate (states after the rollback slot)
 	o.poolsMu.Lock()
@@ -614,7 +630,6 @@ func (o *Oracle) handleRollback(evt event.RollbackEvent) error {
 	// tracks activity in memory. Dropping the reorged swaps from memory while
 	// they survive on disk would let a restart restore and count them again,
 	// and persisted swaps have to be removed even when no tracker is attached.
-	var errs []error
 	activityRolledBack := true
 	if o.storage != nil {
 		if err := o.storage.RollbackActivity(firstInvalidSlot); err != nil {
@@ -665,18 +680,26 @@ func (o *Oracle) handleRollback(evt event.RollbackEvent) error {
 	}
 	if parser, ok := o.parser.(CDPParser); ok && o.isSyntheticsProfile() {
 		states, err := o.storage.RollbackCDPStates(
-			config.GetConfig().Network,
+			network,
 			parser.Protocol(),
 			firstInvalidSlot,
 		)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("rollback CDP states: %w", err))
 		} else {
-			o.replaceCDPStates(
-				config.GetConfig().Network,
-				parser.Protocol(),
-				states,
-			)
+			o.replaceCDPStates(network, parser.Protocol(), states)
+		}
+	}
+
+	// The marker stays when any step failed, so the next start completes the
+	// rollback before loading state.
+	if len(errs) == 0 && o.storage != nil {
+		if err := o.storage.completeRollback(
+			network,
+			protocol,
+			firstInvalidSlot,
+		); err != nil {
+			errs = append(errs, err)
 		}
 	}
 
@@ -737,8 +760,55 @@ func (o *Oracle) replaceCDPStates(
 	}
 }
 
-// loadPersistedStates loads oracle states from storage.
+func (o *Oracle) protocol() string {
+	if o.parser == nil {
+		return ""
+	}
+	return o.parser.Protocol()
+}
+
+// resumePendingRollback completes a rollback that was recorded but did not
+// finish. Chain sync resumes from the rollback point and never redelivers the
+// rollback, so without this the reorged states would be loaded as confirmed.
+func (o *Oracle) resumePendingRollback() error {
+	network := config.GetConfig().Network
+	protocol := o.protocol()
+	firstInvalidSlot, ok, err := o.storage.pendingRollback(network, protocol)
+	if err != nil || !ok {
+		return err
+	}
+	logging.GetLogger().Warn(
+		"completing interrupted oracle rollback",
+		"firstInvalidSlot", firstInvalidSlot,
+	)
+	if err := o.storage.RollbackActivity(firstInvalidSlot); err != nil {
+		return fmt.Errorf("rollback pool activity: %w", err)
+	}
+	if err := o.storage.deletePoolStatesFromSlot(
+		network,
+		protocol,
+		firstInvalidSlot,
+	); err != nil {
+		return err
+	}
+	if parser, ok := o.parser.(CDPParser); ok && o.isSyntheticsProfile() {
+		if _, err := o.storage.RollbackCDPStates(
+			network,
+			parser.Protocol(),
+			firstInvalidSlot,
+		); err != nil {
+			return fmt.Errorf("rollback CDP states: %w", err)
+		}
+	}
+	return o.storage.completeRollback(network, protocol, firstInvalidSlot)
+}
+
+// loadPersistedStates loads oracle states from storage, first completing any
+// interrupted rollback.
 func (o *Oracle) loadPersistedStates() error {
+	if err := o.resumePendingRollback(); err != nil {
+		return fmt.Errorf("complete interrupted rollback: %w", err)
+	}
 	states, err := o.storage.LoadAllPoolStates()
 	if err != nil {
 		return err

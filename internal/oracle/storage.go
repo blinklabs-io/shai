@@ -16,6 +16,7 @@ package oracle
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -33,12 +34,16 @@ const (
 	cdpStateKeyPrefix          = "oracle_cdp_"
 	cdpUndoStateKeyPrefix      = "oracle_undo_cdp_"
 	cdpRollbackDeleteBatchSize = 100
+	pendingRollbackKeyPrefix   = "oracle_pending_rollback_"
 )
 
 // OracleStorage handles persistence of oracle data
 type OracleStorage struct {
 	db    *badger.DB
 	cdpMu sync.Mutex
+	// afterCDPRollbackEntry, when set, runs after each journal entry a CDP
+	// rollback commits. Tests use it to stop a rollback part-way through.
+	afterCDPRollbackEntry func() error
 }
 
 type cdpUndoRecord struct {
@@ -444,6 +449,11 @@ func (s *OracleStorage) RollbackCDPStates(
 			if err := s.rollbackCDPUndoRecord(entry.key, entry.record); err != nil {
 				return nil, err
 			}
+			if s.afterCDPRollbackEntry != nil {
+				if err := s.afterCDPRollbackEntry(); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	if err := s.deleteInvalidCDPStates(network, protocol, firstInvalidSlot); err != nil {
@@ -459,6 +469,147 @@ func (s *OracleStorage) RollbackCDPStates(
 		return result[i].CDPId < result[j].CDPId
 	})
 	return result, nil
+}
+
+// beginRollback durably records that oracle state at or after firstInvalidSlot
+// must be discarded, before any of it is touched. A rollback spans several
+// transactions and chain sync does not redeliver a rollback the process died
+// during, so startup completes a recorded rollback instead. An unfinished
+// rollback to a lower slot still owns that range, so the lower slot is kept
+// and returned.
+func (s *OracleStorage) beginRollback(
+	network string,
+	protocol string,
+	firstInvalidSlot uint64,
+) (uint64, error) {
+	key := []byte(pendingRollbackKey(network, protocol))
+	slot := firstInvalidSlot
+	err := s.db.Update(func(txn *badger.Txn) error {
+		pending, ok, err := readPendingRollback(txn, key)
+		if err != nil {
+			return err
+		}
+		if ok && pending < slot {
+			slot = pending
+		}
+		return txn.Set(key, []byte(strconv.FormatUint(slot, 10)))
+	})
+	if err != nil {
+		return 0, fmt.Errorf("record pending oracle rollback: %w", err)
+	}
+	return slot, nil
+}
+
+// pendingRollback returns the first invalid slot of a rollback that was
+// recorded but never completed.
+func (s *OracleStorage) pendingRollback(
+	network string,
+	protocol string,
+) (uint64, bool, error) {
+	var slot uint64
+	var ok bool
+	err := s.db.View(func(txn *badger.Txn) error {
+		var err error
+		slot, ok, err = readPendingRollback(
+			txn,
+			[]byte(pendingRollbackKey(network, protocol)),
+		)
+		return err
+	})
+	if err != nil {
+		return 0, false, fmt.Errorf("load pending oracle rollback: %w", err)
+	}
+	return slot, ok, nil
+}
+
+// completeRollback clears the pending rollback marker once every durable
+// rollback step has committed. A marker for a lower slot recorded since is
+// left in place.
+func (s *OracleStorage) completeRollback(
+	network string,
+	protocol string,
+	firstInvalidSlot uint64,
+) error {
+	key := []byte(pendingRollbackKey(network, protocol))
+	err := s.db.Update(func(txn *badger.Txn) error {
+		pending, ok, err := readPendingRollback(txn, key)
+		if err != nil || !ok || pending != firstInvalidSlot {
+			return err
+		}
+		return txn.Delete(key)
+	})
+	if err != nil {
+		return fmt.Errorf("clear pending oracle rollback: %w", err)
+	}
+	return nil
+}
+
+func readPendingRollback(txn *badger.Txn, key []byte) (uint64, bool, error) {
+	item, err := txn.Get(key)
+	if errors.Is(err, badger.ErrKeyNotFound) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	var slot uint64
+	err = item.Value(func(value []byte) error {
+		var err error
+		slot, err = strconv.ParseUint(string(value), 10, 64)
+		return err
+	})
+	if err != nil {
+		return 0, false, fmt.Errorf("invalid pending rollback %q: %w", key, err)
+	}
+	return slot, true, nil
+}
+
+// deletePoolStatesFromSlot removes the persisted pool states of one protocol
+// observed at or after firstInvalidSlot.
+func (s *OracleStorage) deletePoolStatesFromSlot(
+	network string,
+	protocol string,
+	firstInvalidSlot uint64,
+) error {
+	var keys [][]byte
+	err := s.db.View(func(txn *badger.Txn) error {
+		opts := badger.DefaultIteratorOptions
+		opts.Prefix = []byte(poolStateKeyPrefix + network + ":" + protocol + ":")
+		it := txn.NewIterator(opts)
+		defer it.Close()
+		for it.Rewind(); it.Valid(); it.Next() {
+			item := it.Item()
+			var state PoolState
+			if err := item.Value(func(value []byte) error {
+				return json.Unmarshal(value, &state)
+			}); err != nil {
+				return fmt.Errorf("unmarshal pool state %s: %w", item.Key(), err)
+			}
+			if state.Slot >= firstInvalidSlot {
+				keys = append(keys, item.KeyCopy(nil))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("load invalid pool states: %w", err)
+	}
+	for len(keys) > 0 {
+		batchSize := min(cdpRollbackDeleteBatchSize, len(keys))
+		batch := keys[:batchSize]
+		if err := s.db.Update(func(txn *badger.Txn) error {
+			for _, key := range batch {
+				if err := txn.Delete(key); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("delete invalid pool states: %w", err)
+		}
+		keys = keys[batchSize:]
+	}
+	return nil
 }
 
 type cdpUndoEntry struct {
@@ -661,6 +812,10 @@ func poolStateKey(network, protocol, poolId string) string {
 // cdpStateKey generates the storage key for a CDP state.
 func cdpStateKey(network, protocol, cdpId string) string {
 	return cdpStateKeyPrefix + network + ":" + protocol + ":" + cdpId
+}
+
+func pendingRollbackKey(network, protocol string) string {
+	return pendingRollbackKeyPrefix + network + ":" + protocol
 }
 
 func cdpUndoStateKey(record cdpUndoRecord) string {

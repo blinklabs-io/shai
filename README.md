@@ -115,6 +115,8 @@ the lifetime of the database because the chain-sync input exposes rollback
 points, but no immutable-chain horizon from which Shai could safely prune them.
 Storage growth is therefore linear in CDP transaction history; bounded pruning
 requires an authoritative immutable-point signal from the input.
+A rollback records its first invalid slot before it changes storage, and
+startup completes an interrupted rollback before loading oracle state.
 
 Spectrum batching profiles (matcher bot):
 - `spectrum` - Spectrum DEX on mainnet
