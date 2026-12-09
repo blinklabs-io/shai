@@ -89,12 +89,18 @@ func TestOrderCredentialUnmarshalCBORRejectsInvalidTag(t *testing.T) {
 }
 
 func TestOptionalCredentialUnmarshalCBORValidatesTags(t *testing.T) {
+	// Some (StakingHash (ScriptCredential hash))
 	present := cbor.NewConstructorEncoder(
 		0,
 		cbor.IndefLengthList{
 			cbor.NewConstructorEncoder(
 				0,
-				cbor.IndefLengthList{[]byte{0x01, 0x02}},
+				cbor.IndefLengthList{
+					cbor.NewConstructorEncoder(
+						1,
+						cbor.IndefLengthList{[]byte{0x01, 0x02}},
+					),
+				},
 			),
 		},
 	)
@@ -107,8 +113,33 @@ func TestOptionalCredentialUnmarshalCBORValidatesTags(t *testing.T) {
 	if _, err := cbor.Decode(presentBytes, &got); err != nil {
 		t.Fatalf("failed to decode present credential: %v", err)
 	}
-	if !got.IsPresent || got.Credential == nil {
+	if !got.IsPresent || got.IsPointer || got.Credential == nil {
 		t.Fatal("expected present credential")
+	}
+	if got.Credential.Type != 1 ||
+		string(got.Credential.Hash) != "\x01\x02" {
+		t.Fatalf("unexpected staking credential: %+v", got.Credential)
+	}
+
+	// Some (StakingPtr slot txIndex certIndex)
+	pointer := cbor.NewConstructorEncoder(
+		0,
+		cbor.IndefLengthList{
+			cbor.NewConstructorEncoder(
+				1,
+				cbor.IndefLengthList{int64(1), int64(2), int64(3)},
+			),
+		},
+	)
+	pointerBytes, err := cbor.Encode(&pointer)
+	if err != nil {
+		t.Fatalf("failed to encode pointer credential: %v", err)
+	}
+	if _, err := cbor.Decode(pointerBytes, &got); err != nil {
+		t.Fatalf("failed to decode pointer credential: %v", err)
+	}
+	if !got.IsPresent || !got.IsPointer || got.Credential != nil {
+		t.Fatalf("expected pointer credential, got %+v", got)
 	}
 
 	absent := cbor.NewConstructorEncoder(1, cbor.IndefLengthList{})
@@ -172,11 +203,7 @@ func TestOrderConfigToStatePreservesPartialFillFields(t *testing.T) {
 		NFT:                  []byte("order-nft"),
 		PartialFills:         3,
 		MakerLovelaceFlatFee: 100,
-		MakerOfferedPercentFee: OrderRational{
-			Numerator:   1,
-			Denominator: 100,
-		},
-		MakerOfferedPercentFeeMax: 50,
+		TakerLovelaceFlatFee: 50,
 		ContainedFee: ContainedFee{
 			LovelaceFee: 1,
 			OfferedFee:  2,
@@ -196,15 +223,8 @@ func TestOrderConfigToStatePreservesPartialFillFields(t *testing.T) {
 	if state.MakerLovelaceFlatFee != 100 {
 		t.Fatalf("unexpected flat fee: %d", state.MakerLovelaceFlatFee)
 	}
-	if state.MakerFeeNum != 1 || state.MakerFeeDenom != 100 {
-		t.Fatalf(
-			"unexpected maker fee rational: %d/%d",
-			state.MakerFeeNum,
-			state.MakerFeeDenom,
-		)
-	}
-	if state.MakerFeeMax != 50 {
-		t.Fatalf("unexpected maker fee max: %d", state.MakerFeeMax)
+	if state.TakerLovelaceFlatFee != 50 {
+		t.Fatalf("unexpected taker flat fee: %d", state.TakerLovelaceFlatFee)
 	}
 	if state.ContainedLovelaceFee != 1 ||
 		state.ContainedOfferedFee != 2 ||

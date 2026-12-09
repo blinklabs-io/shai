@@ -27,26 +27,26 @@ import (
 // ErrNotOrderDatum is returned when CBOR data is not a valid order datum
 var ErrNotOrderDatum = errors.New("not an order datum (constructor != 0)")
 
-// OrderConfig represents the order configuration extracted from a datum
-// This matches the on-chain PartialOrderDatum structure
+// OrderConfig is the on-chain PartialOrderDatum: a fifteen-field constructor-0
+// record whose thirteenth field is podTakerLovelaceFlatFee. The layout is
+// pinned by decoding a mainnet order datum in the package tests.
 type OrderConfig struct {
 	cbor.StructAsArray
-	OwnerKey                  []byte        // PubKeyHash
-	OwnerAddr                 OrderAddress  // Address for payments
-	OfferedAsset              OrderAsset    // Asset being offered
-	OfferedOriginalAmount     uint64        // Original amount
-	OfferedAmount             uint64        // Current amount
-	AskedAsset                OrderAsset    // Asset wanted
-	Price                     OrderRational // Price as rational
-	NFT                       []byte        // Order NFT token name
-	Start                     OptionalPOSIX // Start time
-	End                       OptionalPOSIX // End time
-	PartialFills              uint64        // Number of fills
-	MakerLovelaceFlatFee      uint64        // Flat fee
-	MakerOfferedPercentFee    OrderRational // Percent fee
-	MakerOfferedPercentFeeMax uint64        // Max percent fee
-	ContainedFee              ContainedFee  // Fee tracking
-	ContainedPayment          uint64        // Payment tracking
+	OwnerKey              []byte        // PubKeyHash
+	OwnerAddr             OrderAddress  // Address for payments
+	OfferedAsset          OrderAsset    // Asset being offered
+	OfferedOriginalAmount uint64        // Original amount
+	OfferedAmount         uint64        // Current amount
+	AskedAsset            OrderAsset    // Asset wanted
+	Price                 OrderRational // Price as rational
+	NFT                   []byte        // Order NFT token name
+	Start                 OptionalPOSIX // Start time
+	End                   OptionalPOSIX // End time
+	PartialFills          uint64        // Number of fills
+	MakerLovelaceFlatFee  uint64        // Flat fee
+	TakerLovelaceFlatFee  uint64        // Flat fee charged per fill
+	ContainedFee          ContainedFee  // Fee tracking
+	ContainedPayment      uint64        // Payment tracking
 }
 
 func (o *OrderConfig) UnmarshalCBOR(cborData []byte) error {
@@ -131,9 +131,12 @@ func (c *OrderCredential) UnmarshalCBOR(cborData []byte) error {
 	return nil
 }
 
-// OptionalCredential represents an optional staking credential
+// OptionalCredential is the address's Maybe StakingCredential. A present
+// value wraps either StakingHash of a credential (constructor 0) or
+// StakingPtr (constructor 1); Credential is nil for a pointer.
 type OptionalCredential struct {
 	IsPresent  bool
+	IsPointer  bool
 	Credential *OrderCredential
 }
 
@@ -146,6 +149,7 @@ func (o *OptionalCredential) UnmarshalCBOR(cborData []byte) error {
 	case 0:
 	case 1:
 		o.IsPresent = false
+		o.IsPointer = false
 		o.Credential = nil // Reset to avoid stale data
 		return nil
 	default:
@@ -154,15 +158,39 @@ func (o *OptionalCredential) UnmarshalCBOR(cborData []byte) error {
 			tmpConstr.Tag(),
 		)
 	}
-	o.IsPresent = true
 	var wrapper struct {
 		cbor.StructAsArray
-		Inner OrderCredential
+		Inner cbor.RawMessage
 	}
 	if err := cbor.DecodeGeneric(tmpConstr.Fields(), &wrapper); err != nil {
 		return err
 	}
-	o.Credential = &wrapper.Inner
+	var staking cbor.ConstructorDecoder
+	if _, err := cbor.Decode(wrapper.Inner, &staking); err != nil {
+		return err
+	}
+	switch staking.Tag() {
+	case 0:
+		var hash struct {
+			cbor.StructAsArray
+			Credential OrderCredential
+		}
+		if err := cbor.DecodeGeneric(staking.Fields(), &hash); err != nil {
+			return err
+		}
+		o.IsPresent = true
+		o.IsPointer = false
+		o.Credential = &hash.Credential
+	case 1:
+		o.IsPresent = true
+		o.IsPointer = true
+		o.Credential = nil
+	default:
+		return fmt.Errorf(
+			"invalid staking credential constructor tag %d",
+			staking.Tag(),
+		)
+	}
 	return nil
 }
 

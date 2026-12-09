@@ -15,6 +15,7 @@
 package geniusyield
 
 import (
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -31,6 +32,7 @@ import (
 	ouroboros "github.com/blinklabs-io/gouroboros"
 	"github.com/blinklabs-io/gouroboros/cbor"
 	"github.com/blinklabs-io/gouroboros/ledger"
+	lcommon "github.com/blinklabs-io/gouroboros/ledger/common"
 	dexgy "github.com/blinklabs-io/shai/batch/geniusyield/orderdatum"
 	"github.com/blinklabs-io/shai/common"
 	"github.com/blinklabs-io/shai/internal/config"
@@ -236,6 +238,17 @@ func (gy *GeniusYield) buildMatchTx(
 			)
 		}
 
+		witnessDatum, err := orderWitnessDatum(orderState)
+		if err != nil {
+			return nil, fmt.Errorf(
+				"failed to build witness datum for order %s: %w",
+				orderState.OrderId, err,
+			)
+		}
+		if witnessDatum != nil {
+			apollob = apollob.AttachDatum(witnessDatum)
+		}
+
 		// Add order input with redeemer
 		apollob = apollob.CollectFrom(
 			utxo,
@@ -337,6 +350,35 @@ func (gy *GeniusYield) buildMatchTx(
 	)
 
 	return txBytes, nil
+}
+
+// orderWitnessDatum decodes the datum a spend of a datum-hash order has to
+// supply, or returns nil for an order with an inline datum. The ledger hashes
+// the witness datum's encoded bytes, so the decoded value has to re-encode to
+// exactly the bytes the order was created with.
+func orderWitnessDatum(
+	order *dexgy.OrderState,
+) (*PlutusData.PlutusData, error) {
+	if len(order.WitnessDatum) == 0 {
+		return nil, nil
+	}
+	var datum PlutusData.PlutusData
+	if err := datum.UnmarshalCBOR(order.WitnessDatum); err != nil {
+		return nil, fmt.Errorf("failed to decode witness datum: %w", err)
+	}
+	got, err := PlutusData.PlutusDataHash(&datum)
+	if err != nil {
+		return nil, fmt.Errorf("failed to hash witness datum: %w", err)
+	}
+	want := lcommon.Blake2b256Hash(order.WitnessDatum)
+	if !bytes.Equal(got.Payload, want.Bytes()) {
+		return nil, fmt.Errorf(
+			"witness datum re-encodes to hash %x, want %s",
+			got.Payload,
+			want.String(),
+		)
+	}
+	return &datum, nil
 }
 
 // calculateFillOutputs calculates the outputs for filling orders
@@ -597,6 +639,10 @@ func buildUpdatedOrderDatum(
 	if err != nil {
 		return nil, fmt.Errorf("invalid owner key hex: %w", err)
 	}
+	ownerAddrDatum, err := buildOrderAddressDatum(order.OwnerAddr, ownerKeyBytes)
+	if err != nil {
+		return nil, err
+	}
 
 	// Construct the datum preserving original field values
 	// Note: For a complete implementation, we should decode the original datum
@@ -606,11 +652,8 @@ func buildUpdatedOrderDatum(
 	datum := cbor.NewConstructorEncoder(
 		0, // PartialOrderDatum constructor
 		cbor.IndefLengthList{
-			ownerKeyBytes, // ownerKey
-			buildOrderAddressDatum(
-				order.OwnerAddr,
-				ownerKeyBytes,
-			), // ownerAddr
+			ownerKeyBytes,  // ownerKey
+			ownerAddrDatum, // ownerAddr
 			buildAssetDatum(
 				order.OfferedAsset,
 			), // offeredAsset
@@ -618,16 +661,12 @@ func buildUpdatedOrderDatum(
 			newOfferedAmount,                                     // offeredAmount (updated)
 			buildAssetDatum(order.AskedAsset),                    // askedAsset
 			buildRationalDatum(order.PriceNum, order.PriceDenom), // price
-			order.NFT,                           // NFT (preserved from original)
-			buildOptionalPOSIX(order.StartTime), // start (preserved)
-			buildOptionalPOSIX(order.EndTime),   // end (preserved)
-			order.PartialFills + 1,              // partialFills (incremented)
-			order.MakerLovelaceFlatFee,          // makerLovelaceFlatFee (preserved)
-			buildRationalDatum(
-				order.MakerFeeNum,
-				order.MakerFeeDenom,
-			), // makerOfferedPercentFee (preserved)
-			order.MakerFeeMax,                      // makerOfferedPercentFeeMax (preserved)
+			order.NFT,                              // NFT (preserved from original)
+			buildOptionalPOSIX(order.StartTime),    // start (preserved)
+			buildOptionalPOSIX(order.EndTime),      // end (preserved)
+			order.PartialFills + 1,                 // partialFills (incremented)
+			order.MakerLovelaceFlatFee,             // makerLovelaceFlatFee (preserved)
+			order.TakerLovelaceFlatFee,             // takerLovelaceFlatFee (preserved)
 			buildContainedFeeDatumFromOrder(order), // containedFee (preserved)
 			order.ContainedPayment,                 // containedPayment (preserved)
 		},
@@ -715,17 +754,21 @@ func buildAddressDatum(ownerBytes []byte) cbor.ConstructorEncoder {
 func buildOrderAddressDatum(
 	ownerAddr dexgy.OrderAddress,
 	fallbackOwnerBytes []byte,
-) cbor.ConstructorEncoder {
+) (cbor.ConstructorEncoder, error) {
 	if len(ownerAddr.PaymentCredential.Hash) == 0 {
-		return buildAddressDatum(fallbackOwnerBytes)
+		return buildAddressDatum(fallbackOwnerBytes), nil
+	}
+	staking, err := buildOptionalCredentialDatum(ownerAddr.StakingCredential)
+	if err != nil {
+		return cbor.ConstructorEncoder{}, err
 	}
 	return cbor.NewConstructorEncoder(
 		0,
 		cbor.IndefLengthList{
 			buildCredentialDatum(ownerAddr.PaymentCredential),
-			buildOptionalCredentialDatum(ownerAddr.StakingCredential),
+			staking,
 		},
-	)
+	), nil
 }
 
 func buildCredentialDatum(
@@ -737,18 +780,31 @@ func buildCredentialDatum(
 	)
 }
 
+// buildOptionalCredentialDatum encodes Maybe StakingCredential. A present
+// credential is wrapped in StakingHash; a StakingPtr is not retained by the
+// decoder, so it cannot be re-encoded.
 func buildOptionalCredentialDatum(
 	credential dexgy.OptionalCredential,
-) cbor.ConstructorEncoder {
-	if !credential.IsPresent || credential.Credential == nil {
-		return cbor.NewConstructorEncoder(1, cbor.IndefLengthList{})
+) (cbor.ConstructorEncoder, error) {
+	if !credential.IsPresent {
+		return cbor.NewConstructorEncoder(1, cbor.IndefLengthList{}), nil
+	}
+	if credential.IsPointer || credential.Credential == nil {
+		return cbor.ConstructorEncoder{}, errors.New(
+			"cannot re-encode a pointer staking credential",
+		)
 	}
 	return cbor.NewConstructorEncoder(
 		0,
 		cbor.IndefLengthList{
-			buildCredentialDatum(*credential.Credential),
+			cbor.NewConstructorEncoder(
+				0,
+				cbor.IndefLengthList{
+					buildCredentialDatum(*credential.Credential),
+				},
+			),
 		},
-	)
+	), nil
 }
 
 // buildRationalDatum constructs a rational number datum

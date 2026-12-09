@@ -18,6 +18,7 @@ package geniusyield
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/big"
 	"sync"
@@ -26,6 +27,7 @@ import (
 	"github.com/blinklabs-io/adder/event"
 	"github.com/blinklabs-io/gouroboros/cbor"
 	"github.com/blinklabs-io/gouroboros/ledger"
+	lcommon "github.com/blinklabs-io/gouroboros/ledger/common"
 	dexgy "github.com/blinklabs-io/shai/batch/geniusyield/orderdatum"
 	"github.com/blinklabs-io/shai/internal/config"
 	"github.com/blinklabs-io/shai/internal/indexer"
@@ -113,48 +115,18 @@ func (gy *GeniusYield) loadPersistedOrders() {
 		}
 
 		for _, utxoBytes := range utxosBytes {
-			// Try to parse as order
-			var utxo storage.Utxo
-			if _, err := cbor.Decode(utxoBytes, &utxo); err != nil {
-				continue
-			}
-
-			datum := utxo.Output.Datum()
-			if datum == nil {
-				continue
-			}
-
-			var orderConfig dexgy.OrderConfig
-			if _, err := cbor.Decode(datum.Cbor(), &orderConfig); err != nil {
-				continue
-			}
-
-			if len(orderConfig.NFT) == 0 {
-				continue
-			}
-			if !gy.hasOrderNFT(utxo.Output, orderConfig.NFT) {
-				continue
-			}
-			if !hasOfferedAmount(utxo.Output, orderConfig) {
-				continue
-			}
-
-			orderState := dexgy.OrderConfigToState(
-				&orderConfig,
-				hex.EncodeToString(utxo.Ref.Id().Bytes()),
-				utxo.Ref.Index(),
-				0, // Slot unknown for persisted
+			tracked := gy.storedOrder(
+				addr,
+				utxoBytes,
+				storage.GetStorage().GetUtxoDatum,
 			)
-
-			tracked := &trackedOrder{
-				state:      orderState,
-				address:    addr,
-				outputCbor: append([]byte(nil), utxo.Output.Cbor()...),
+			if tracked == nil {
+				continue
 			}
-			ref := orderRef(orderState.TxHash, orderState.TxIndex)
+			ref := orderRef(tracked.state.TxHash, tracked.state.TxIndex)
 			gy.mu.Lock()
 			gy.chainOrders[ref] = tracked
-			gy.syncOrderLocked(orderState.OrderId)
+			gy.syncOrderLocked(tracked.state.OrderId)
 			gy.mu.Unlock()
 			count++
 		}
@@ -168,6 +140,46 @@ func (gy *GeniusYield) loadPersistedOrders() {
 	}
 }
 
+// storedOrder rebuilds an order from a persisted UTxO. An order created with a
+// datum hash keeps its datum beside the UTxO, since the output bytes alone do
+// not carry it.
+func (gy *GeniusYield) storedOrder(
+	addr string,
+	utxoBytes []byte,
+	storedDatum func(utxoId string) ([]byte, error),
+) *trackedOrder {
+	var utxo storage.Utxo
+	if _, err := cbor.Decode(utxoBytes, &utxo); err != nil {
+		return nil
+	}
+	txHash := hex.EncodeToString(utxo.Ref.Id().Bytes())
+	datumCbor, byHash := resolveOrderDatum(
+		utxo.Output,
+		func(string) []byte {
+			datum, err := storedDatum(
+				fmt.Sprintf("%s.%d", txHash, utxo.Ref.Index()),
+			)
+			if err != nil {
+				return nil
+			}
+			return datum
+		},
+	)
+	order, err := gy.orderFromOutput(
+		txHash,
+		utxo.Ref.Index(),
+		utxo.Output,
+		datumCbor,
+		byHash,
+		0, // Slot unknown for persisted
+		addr,
+	)
+	if err != nil {
+		return nil
+	}
+	return order
+}
+
 // handleChainsyncEvent processes on-chain events
 func (gy *GeniusYield) handleChainsyncEvent(evt event.Event) error {
 	logger := logging.GetLogger()
@@ -176,27 +188,12 @@ func (gy *GeniusYield) handleChainsyncEvent(evt event.Event) error {
 	case event.TransactionEvent:
 		eventTx := evt.Payload.(event.TransactionEvent)
 		eventCtx := evt.Context.(event.TransactionContext)
-		orders := make([]*trackedOrder, 0)
-		matchOutputs := make([]ledger.TransactionOutput, 0)
-		for idx, txOutput := range eventTx.Outputs {
-			order, err := gy.parseOrderOutput(
-				eventCtx.TransactionHash,
-				idx,
-				txOutput,
-				eventCtx.SlotNumber,
-			)
-			if err != nil {
-				logger.Debug(
-					"failed to handle chainsync output",
-					"txHash", eventCtx.TransactionHash,
-					"index", idx,
-					"error", err,
-				)
-				continue
-			}
-			if order == nil {
-				continue
-			}
+		orders, matchOutputs := gy.transactionOrders(
+			eventCtx.TransactionHash,
+			eventCtx.SlotNumber,
+			eventTx,
+		)
+		for _, order := range orders {
 			if err := storage.GetStorage().AddUtxo(
 				order.address,
 				order.state.TxHash,
@@ -208,9 +205,22 @@ func (gy *GeniusYield) handleChainsyncEvent(evt event.Event) error {
 					"txHash", eventCtx.TransactionHash,
 					"error", err,
 				)
+				continue
 			}
-			orders = append(orders, order)
-			matchOutputs = append(matchOutputs, txOutput)
+			if len(order.state.WitnessDatum) == 0 {
+				continue
+			}
+			if err := storage.GetStorage().AddUtxoDatum(
+				order.state.TxHash,
+				order.state.TxIndex,
+				order.state.WitnessDatum,
+			); err != nil {
+				logger.Warn(
+					"failed to store order datum",
+					"txHash", eventCtx.TransactionHash,
+					"error", err,
+				)
+			}
 		}
 		gy.applyChainTransaction(
 			eventCtx.TransactionHash,
@@ -272,11 +282,82 @@ func (gy *GeniusYield) handleMempoolNewTransaction(
 	return nil
 }
 
+// transactionOrders returns the order outputs of a transaction together with
+// the ledger outputs they were parsed from.
+func (gy *GeniusYield) transactionOrders(
+	txHash string,
+	slot uint64,
+	txEvt event.TransactionEvent,
+) ([]*trackedOrder, []ledger.TransactionOutput) {
+	datums := transactionDatums(txEvt)
+	orders := make([]*trackedOrder, 0)
+	outputs := make([]ledger.TransactionOutput, 0)
+	for idx, txOutput := range txEvt.Outputs {
+		order, err := gy.parseOrderOutput(txHash, idx, txOutput, slot, datums)
+		if err != nil {
+			logging.GetLogger().Debug(
+				"failed to handle chainsync output",
+				"txHash", txHash,
+				"index", idx,
+				"error", err,
+			)
+			continue
+		}
+		if order == nil {
+			continue
+		}
+		orders = append(orders, order)
+		outputs = append(outputs, txOutput)
+	}
+	return orders, outputs
+}
+
+// transactionDatums indexes a transaction's witness-set Plutus datums by
+// hash.
+func transactionDatums(txEvt event.TransactionEvent) map[string][]byte {
+	witnesses := txEvt.Witnesses
+	if witnesses == nil && txEvt.Transaction != nil {
+		witnesses = txEvt.Transaction.Witnesses()
+	}
+	if witnesses == nil {
+		return map[string][]byte{}
+	}
+	plutusData := witnesses.PlutusData()
+	datums := make(map[string][]byte, len(plutusData))
+	for _, datum := range plutusData {
+		datums[datum.Hash().String()] = datum.Cbor()
+	}
+	return datums
+}
+
+// resolveOrderDatum returns an output's datum bytes and whether the output
+// carries only their hash. A datum found by hash is used only when its bytes
+// hash to the output's datum hash.
+func resolveOrderDatum(
+	txOutput ledger.TransactionOutput,
+	byHash func(hash string) []byte,
+) ([]byte, bool) {
+	if datum := txOutput.Datum(); datum != nil {
+		return datum.Cbor(), false
+	}
+	hash := txOutput.DatumHash()
+	if hash == nil {
+		return nil, false
+	}
+	datum := byHash(hash.String())
+	if len(datum) == 0 ||
+		lcommon.Blake2b256Hash(datum).String() != hash.String() {
+		return nil, true
+	}
+	return datum, true
+}
+
 func (gy *GeniusYield) parseOrderOutput(
 	txHash string,
 	txOutputIdx int,
 	txOutput ledger.TransactionOutput,
 	slot uint64,
+	datums map[string][]byte,
 ) (*trackedOrder, error) {
 	outputAddress := txOutput.Address().String()
 	var paymentAddr string
@@ -284,27 +365,53 @@ func (gy *GeniusYield) parseOrderOutput(
 		paymentAddr = txOutput.Address().PaymentAddress().String()
 	}
 
-	isOrder := false
 	matchedAddress := ""
 	for _, addr := range gy.orderAddresses {
 		if outputAddress == addr || paymentAddr == addr {
-			isOrder = true
 			matchedAddress = addr
 			break
 		}
 	}
-
-	if !isOrder {
+	if matchedAddress == "" {
 		return nil, nil
 	}
 
-	datum := txOutput.Datum()
-	if datum == nil {
+	datumCbor, byHash := resolveOrderDatum(
+		txOutput,
+		func(hash string) []byte { return datums[hash] },
+	)
+	return gy.orderFromOutput(
+		txHash,
+		uint32(txOutputIdx),
+		txOutput,
+		datumCbor,
+		byHash,
+		slot,
+		matchedAddress,
+	)
+}
+
+// orderFromOutput decodes and authenticates an order output whose datum has
+// already been resolved. It returns nil without error for an output that is
+// not an order.
+func (gy *GeniusYield) orderFromOutput(
+	txHash string,
+	txIndex uint32,
+	txOutput ledger.TransactionOutput,
+	datumCbor []byte,
+	datumByHash bool,
+	slot uint64,
+	address string,
+) (*trackedOrder, error) {
+	if len(datumCbor) == 0 {
+		if datumByHash {
+			return nil, errors.New("order datum hash has no matching datum")
+		}
 		return nil, nil
 	}
 
 	var orderConfig dexgy.OrderConfig
-	if _, err := cbor.Decode(datum.Cbor(), &orderConfig); err != nil {
+	if _, err := cbor.Decode(datumCbor, &orderConfig); err != nil {
 		return nil, fmt.Errorf("failed to decode order datum: %w", err)
 	}
 
@@ -321,9 +428,12 @@ func (gy *GeniusYield) parseOrderOutput(
 	orderState := dexgy.OrderConfigToState(
 		&orderConfig,
 		txHash,
-		uint32(txOutputIdx),
+		txIndex,
 		slot,
 	)
+	if datumByHash {
+		orderState.WitnessDatum = append([]byte(nil), datumCbor...)
+	}
 	logging.GetLogger().Debug(
 		"processed order",
 		"orderId", orderState.OrderId,
@@ -334,7 +444,7 @@ func (gy *GeniusYield) parseOrderOutput(
 	)
 	return &trackedOrder{
 		state:      orderState,
-		address:    matchedAddress,
+		address:    address,
 		outputCbor: append([]byte(nil), txOutput.Cbor()...),
 	}, nil
 }

@@ -48,13 +48,17 @@ type OrderState struct {
 	OwnerAddr            OrderAddress `json:"ownerAddr"`            // Owner payment address
 	NFT                  []byte       `json:"nft"`                  // Order NFT token name
 	MakerLovelaceFlatFee uint64       `json:"makerLovelaceFlatFee"` // Flat maker fee
-	MakerFeeNum          int64        `json:"makerFeeNum"`          // Maker fee numerator
-	MakerFeeDenom        int64        `json:"makerFeeDenom"`        // Maker fee denominator
-	MakerFeeMax          uint64       `json:"makerFeeMax"`          // Max maker fee
+	TakerLovelaceFlatFee uint64       `json:"takerLovelaceFlatFee"` // Flat taker fee
 	ContainedLovelaceFee uint64       `json:"containedLovelaceFee"` // Contained lovelace fee
 	ContainedOfferedFee  uint64       `json:"containedOfferedFee"`  // Contained offered fee
 	ContainedAskedFee    uint64       `json:"containedAskedFee"`    // Contained asked fee
 	ContainedPayment     uint64       `json:"containedPayment"`     // Contained payment
+
+	// WitnessDatum holds the datum bytes of an order whose output carries
+	// only a datum hash, as the transaction that created it supplied them.
+	// Spending such an order has to supply the same datum in the witness
+	// set. It is empty for an order with an inline datum.
+	WitnessDatum []byte `json:"-"`
 }
 
 // OrderConfigToState converts an OrderConfig to OrderState
@@ -109,9 +113,7 @@ func OrderConfigToState(
 		OwnerAddr:            cfg.OwnerAddr,
 		NFT:                  cfg.NFT,
 		MakerLovelaceFlatFee: cfg.MakerLovelaceFlatFee,
-		MakerFeeNum:          cfg.MakerOfferedPercentFee.Numerator,
-		MakerFeeDenom:        cfg.MakerOfferedPercentFee.Denominator,
-		MakerFeeMax:          cfg.MakerOfferedPercentFeeMax,
+		TakerLovelaceFlatFee: cfg.TakerLovelaceFlatFee,
 		ContainedLovelaceFee: cfg.ContainedFee.LovelaceFee,
 		ContainedOfferedFee:  cfg.ContainedFee.OfferedFee,
 		ContainedAskedFee:    cfg.ContainedFee.AskedFee,
