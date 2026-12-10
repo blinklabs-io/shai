@@ -3,6 +3,8 @@ package config
 import (
 	"strings"
 	"testing"
+
+	"github.com/blinklabs-io/shai/dex/butane"
 )
 
 func TestMainnetCSwapProfileIsWired(t *testing.T) {
@@ -175,6 +177,65 @@ func TestPreviewSundaeSwapV3ProfileIsWired(t *testing.T) {
 		OutputIdx: 0,
 	}) {
 		t.Fatalf("unexpected pool input ref: %#v", oracleCfg.InputRefs[1])
+	}
+}
+
+func TestMainnetButaneProfileIsWired(t *testing.T) {
+	t.Parallel()
+
+	mainnetProfiles, ok := Profiles["mainnet"]
+	if !ok {
+		t.Fatal("missing mainnet profiles")
+	}
+
+	profile, ok := mainnetProfiles["butane"]
+	if !ok {
+		t.Fatal("missing butane profile")
+	}
+	if profile.Type != ProfileTypeSynthetics {
+		t.Fatalf(
+			"unexpected profile type: got %v want %v",
+			profile.Type,
+			ProfileTypeSynthetics,
+		)
+	}
+	// Mainnet block 10409939, which precedes the first pointers.spend
+	// transaction.
+	if profile.InterceptSlot != 126083269 {
+		t.Fatalf(
+			"unexpected intercept slot: got %d want 126083269",
+			profile.InterceptSlot,
+		)
+	}
+	if profile.InterceptHash != "64818ae4aab96778eae64cc140b13875f42b9b9f432e755f89dafaeadc1c8ee3" {
+		t.Fatalf("unexpected intercept hash: got %q", profile.InterceptHash)
+	}
+
+	synthCfg, ok := profile.Config.(SyntheticsProfileConfig)
+	if !ok {
+		t.Fatalf("unexpected config type: %T", profile.Config)
+	}
+	if synthCfg.Protocol != "butane" {
+		t.Fatalf("unexpected protocol: got %q want %q", synthCfg.Protocol, "butane")
+	}
+	if len(synthCfg.CDPAddresses) != 0 {
+		t.Fatalf(
+			"unexpected Butane exact CDP address count: got %d want 0",
+			len(synthCfg.CDPAddresses),
+		)
+	}
+	if len(synthCfg.CDPPaymentCredentials) != 1 {
+		t.Fatalf(
+			"unexpected Butane payment credential count: got %d want 1",
+			len(synthCfg.CDPPaymentCredentials),
+		)
+	}
+	if synthCfg.CDPPaymentCredentials[0] != butane.CDPPaymentCredential {
+		t.Fatalf(
+			"unexpected Butane payment credential: got %q want %q",
+			synthCfg.CDPPaymentCredentials[0],
+			butane.CDPPaymentCredential,
+		)
 	}
 }
 
