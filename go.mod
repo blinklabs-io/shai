@@ -5,9 +5,9 @@ go 1.26.11
 require (
 	github.com/Salvionied/apollo/v2 v2.2.1
 	github.com/blinklabs-io/adder v0.47.0
-	github.com/blinklabs-io/bursa v0.29.0
+	github.com/blinklabs-io/bursa v0.29.1
 	github.com/blinklabs-io/dingo v0.94.2
-	github.com/blinklabs-io/gouroboros v0.221.0
+	github.com/blinklabs-io/gouroboros v0.222.0
 	github.com/blinklabs-io/ouroboros-mock v0.22.0
 	github.com/dgraph-io/badger/v4 v4.9.6
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
@@ -26,12 +26,12 @@ require (
 	github.com/ncruces/go-strftime v1.1.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/tyler-smith/go-bip39 v1.1.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
-	modernc.org/sqlite v1.62.0 // indirect
+	modernc.org/sqlite v1.63.0 // indirect
 )
 
 //replace github.com/blinklabs-io/gouroboros => ../gouroboros
