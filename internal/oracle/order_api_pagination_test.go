@@ -146,6 +146,8 @@ func walkOrders(
 }
 
 func TestOrderAPIPagesEveryOrderExactlyOnce(t *testing.T) {
+	t.Parallel()
+
 	mux := paginationTestMux()
 
 	all := walkOrders(t, mux, "", 7)
@@ -170,6 +172,8 @@ func TestOrderAPIPagesEveryOrderExactlyOnce(t *testing.T) {
 }
 
 func TestOrderAPIDefaultAndMaximumLimit(t *testing.T) {
+	t.Parallel()
+
 	mux := paginationTestMux()
 
 	code, body := getOrders(t, mux, url.Values{})
@@ -198,6 +202,8 @@ func TestOrderAPIDefaultAndMaximumLimit(t *testing.T) {
 }
 
 func TestOrderAPIRejectsInvalidLimitAndCursor(t *testing.T) {
+	t.Parallel()
+
 	mux := paginationTestMux()
 
 	for _, limit := range []string{"0", "-1", "201", "abc", "1.5"} {
@@ -228,7 +234,7 @@ func TestOrderAPIRejectsInvalidLimitAndCursor(t *testing.T) {
 	}
 	cursors := map[string]url.Values{
 		"not base64":         {"cursor": {"!!!"}},
-		"too long":           {"cursor": {strings.Repeat("A", 513)}},
+		"too long":           {"cursor": {encode("", "geniusyield", "mainnet", strings.Repeat("x", 600), "0")}},
 		"wrong field count":  {"cursor": {encode("", "geniusyield", "mainnet", "id")}},
 		"empty protocol":     {"cursor": {encode("", "", "mainnet", "id", "0")}},
 		"empty order id":     {"cursor": {encode("", "geniusyield", "mainnet", "", "0")}},
