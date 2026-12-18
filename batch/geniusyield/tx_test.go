@@ -29,8 +29,8 @@ import (
 	"github.com/Salvionied/apollo/serialization/Value"
 
 	"github.com/blinklabs-io/gouroboros/cbor"
+	dexgy "github.com/blinklabs-io/shai/batch/geniusyield/orderdatum"
 	"github.com/blinklabs-io/shai/common"
-	dexgy "github.com/blinklabs-io/shai/dex/geniusyield"
 	"github.com/blinklabs-io/shai/internal/config"
 )
 
@@ -620,7 +620,6 @@ func TestBuildUpdatedOrderDatum(t *testing.T) {
 		PriceNum:       2,
 		PriceDenom:     1,
 		PartialFills:   3,
-		MakerFeeDenom:  1,
 		StartTime:      &now,
 		EndTime:        nil,
 	}
@@ -700,10 +699,9 @@ func TestBuildPartialFillOutput_ReducesLovelaceForAdaOffer(t *testing.T) {
 			PolicyId: []byte{0x01},
 			Name:     []byte("TKN"),
 		},
-		PriceNum:      1,
-		PriceDenom:    2,
-		MakerFeeDenom: 1,
-		NFT:           []byte("order-nft"),
+		PriceNum:   1,
+		PriceDenom: 2,
+		NFT:        []byte("order-nft"),
 	}
 	fill := orderFillOutput{
 		orderId:     order.OrderId,
@@ -740,9 +738,8 @@ func TestBuildPartialFillOutput_RejectsAdaDustRemainder(t *testing.T) {
 			PolicyId: []byte{0x01},
 			Name:     []byte("TKN"),
 		},
-		PriceNum:      1,
-		PriceDenom:    1,
-		MakerFeeDenom: 1,
+		PriceNum:   1,
+		PriceDenom: 1,
 	}
 	fill := orderFillOutput{
 		orderId:      order.OrderId,
