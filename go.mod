@@ -7,8 +7,8 @@ require (
 	github.com/blinklabs-io/adder v0.47.0
 	github.com/blinklabs-io/bursa v0.29.0
 	github.com/blinklabs-io/dingo v0.94.2
-	github.com/blinklabs-io/gouroboros v0.221.0
-	github.com/blinklabs-io/ouroboros-mock v0.22.0
+	github.com/blinklabs-io/gouroboros v0.222.0
+	github.com/blinklabs-io/ouroboros-mock v0.22.1
 	github.com/dgraph-io/badger/v4 v4.9.6
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 	github.com/kelseyhightower/envconfig v1.4.0
