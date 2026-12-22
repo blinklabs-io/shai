@@ -51,9 +51,9 @@ Shai can be configured via YAML file, environment variables, or both.
 | `LOGGING_LEVEL` | Log level (`debug`, `info`, `warn`, `error`) | `info` |
 | `MNEMONIC` | Wallet seed phrase (standard mode only) | Auto-generated |
 | `NETWORK` | Cardano network (`mainnet`, `preprod`, `preview`) | `mainnet` |
-| `ORACLE_API_ADDRESS` | Oracle HTTP(S) listener | `:8090` |
-| `PORT_NTC` | NtC listen port | `3099` |
+| `ORACLE_API_ADDRESS` | Oracle listener. Live mode requires TLS or a loopback address such as `127.0.0.1:8090` | `:8090` |
 | `PORT` | NtN listen port | `3000` |
+| `PORT_NTC` | NtC listen port | `3099` |
 | `PROFILES` | Comma-separated list of profiles to enable | `spectrum,teddyswap` |
 | `STORAGE_DIR` | BadgerDB storage location | `./.shai` |
 | `SUBMIT_URL` | Transaction submission API URL | - |

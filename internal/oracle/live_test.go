@@ -153,12 +153,13 @@ func TestLiveSpentAndExpiredQuotes(t *testing.T) {
 				NetworkMagic: 764824073,
 				SlotNumber:   slot,
 			},
-			Payload: event.BlockEvent{},
+			Payload: event.BlockEvent{BlockHash: "canonical"},
 		}, now))
 	}
 	first, second := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	tx := event.TransactionEvent{
-		Outputs: []ledger.TransactionOutput{liveOutput(t, "minswap-v2")},
+		BlockHash: "canonical",
+		Outputs:   []ledger.TransactionOutput{liveOutput(t, "minswap-v2")},
 	}
 	input := func(hash string) []ledger.TransactionInput {
 		t.Helper()
@@ -170,16 +171,40 @@ func TestLiveSpentAndExpiredQuotes(t *testing.T) {
 	observe(tx, first)
 	require.Empty(t, pools(), "no pool before the matching block")
 	block()
+	fork := tx
+	fork.BlockHash = "other"
+	observe(fork, first)
+	require.Empty(t, pools(), "different block at the same slot")
+	observe(tx, first)
+	require.Len(t, pools(), 1)
+	require.NoError(
+		t,
+		feed.Observe(
+			event.Event{
+				Payload: event.RollbackEvent{
+					SlotNumber: slot,
+					BlockHash:  "other",
+				},
+			},
+		),
+	)
+	require.Empty(t, pools(), "rollback to another block at the same slot")
+	require.Empty(t, feed.byOutput)
+	block()
 	observe(tx, first)
 	require.Len(t, pools(), 1)
 	observe(
-		event.TransactionEvent{Inputs: input(first), Outputs: tx.Outputs},
+		event.TransactionEvent{
+			BlockHash: "canonical",
+			Inputs:    input(first),
+			Outputs:   tx.Outputs,
+		},
 		second,
 	)
 	require.Len(t, pools(), 1)
 	require.Equal(t, second, pools()[0].TxHash)
 	observe(
-		event.TransactionEvent{Inputs: input(second)},
+		event.TransactionEvent{BlockHash: "canonical", Inputs: input(second)},
 		strings.Repeat("c", 64),
 	)
 	require.Empty(t, pools(), "a spent output must not remain tradable")

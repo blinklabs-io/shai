@@ -27,6 +27,7 @@ const (
 type LiveFeed struct {
 	mu       sync.Mutex
 	tip      time.Time
+	tipHash  string
 	oracles  []*Oracle
 	byOutput map[poolOutput]*PoolState
 }
@@ -73,14 +74,18 @@ func (f *LiveFeed) Reset() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.tip = time.Time{}
-	f.prune(time.Now(), 0)
+	f.tipHash = ""
+	f.prune(time.Now(), 0, "")
 }
 
-func (f *LiveFeed) prune(now time.Time, slot uint64) {
+func (f *LiveFeed) prune(now time.Time, slot uint64, hash string) {
 	for _, o := range f.oracles {
 		o.poolsMu.Lock()
 		for id, state := range o.pools {
-			if state.Slot > slot || now.Sub(state.Timestamp) > maxPoolAge {
+			// Competing blocks can have the same slot.
+			wrongFork := state.Slot == slot && state.BlockHash != hash
+			if wrongFork || state.Slot > slot ||
+				now.Sub(state.Timestamp) > maxPoolAge {
 				delete(f.byOutput, outputOf(state))
 				delete(o.pools, id)
 			}
@@ -113,18 +118,20 @@ func (f *LiveFeed) observe(evt event.Event, now time.Time) error {
 	defer f.mu.Unlock()
 	switch tx := evt.Payload.(type) {
 	case event.RollbackEvent:
-		f.prune(now, tx.SlotNumber)
+		f.prune(now, tx.SlotNumber, tx.BlockHash)
 		f.tip = time.Time{}
+		f.tipHash = ""
 	case event.BlockEvent:
 		ctx, ok := evt.Context.(event.BlockContext)
 		if !ok || ctx.NetworkMagic != 764824073 {
 			return nil
 		}
 		f.tip = mainnetTime(ctx.SlotNumber)
+		f.tipHash = tx.BlockHash
 		if recent(f.tip, now) {
-			f.prune(now, ctx.SlotNumber)
+			f.prune(now, ctx.SlotNumber, tx.BlockHash)
 		} else {
-			f.prune(now, 0)
+			f.prune(now, 0, "")
 		}
 	case event.TransactionEvent:
 		ctx, ok := evt.Context.(event.TransactionContext)
@@ -132,7 +139,7 @@ func (f *LiveFeed) observe(evt event.Event, now time.Time) error {
 			return nil
 		}
 		at := mainnetTime(ctx.SlotNumber)
-		if !recent(at, now) || !at.Equal(f.tip) {
+		if !recent(at, now) || !at.Equal(f.tip) || tx.BlockHash != f.tipHash {
 			return nil
 		}
 		return f.applyTransaction(ctx, tx, at, now)
@@ -258,7 +265,7 @@ func (f *LiveFeed) Handler() (http.Handler, func()) {
 		now := time.Now()
 		ready := recent(f.tip, now)
 		if ready {
-			f.prune(now, math.MaxUint64)
+			f.prune(now, math.MaxUint64, "")
 		}
 		f.mu.Unlock()
 		if !ready {
