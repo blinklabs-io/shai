@@ -105,7 +105,14 @@ func runLive(cfg *config.Config, cert, key string) error {
 		Info("live Mainnet oracle started", "address", server.Addr)
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
+	return waitLive(pipe, done)
+}
+
+func waitLive(pipe *pipeline.Pipeline, done <-chan error) error {
+	// Forwarding on ErrorChan can stop before the terminal error arrives.
 	select {
+	case <-pipe.Failed():
+		return pipe.Failure()
 	case err := <-done:
 		return err
 	case err := <-pipe.ErrorChan():
