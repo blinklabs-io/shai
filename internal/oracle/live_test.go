@@ -5,6 +5,7 @@ package oracle
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -219,4 +220,88 @@ func TestLiveSpentAndExpiredQuotes(t *testing.T) {
 	require.Empty(t, pools())
 	observe(tx, first)
 	require.Empty(t, pools())
+}
+
+func TestLiveSpendAcrossFreshnessCutoff(t *testing.T) {
+	feed, err := NewLiveFeed(
+		[]config.Profile{config.Profiles["mainnet"]["minswap-v2"]},
+	)
+	require.NoError(t, err)
+	handler, stop := feed.Handler()
+	defer stop()
+	now := time.Now().UTC().Truncate(time.Second)
+	block := func(at, received time.Time) uint64 {
+		t.Helper()
+		slot := uint64(at.Unix() - 1591566291)
+		require.NoError(t, feed.observe(event.Event{
+			Context: event.BlockContext{
+				NetworkMagic: 764824073,
+				SlotNumber:   slot,
+			},
+			Payload: event.BlockEvent{BlockHash: "canonical"},
+		}, received))
+		return slot
+	}
+	output := liveOutput(t, "minswap-v2")
+	first := strings.Repeat("a", 64)
+	initial := now.Add(-4 * time.Minute)
+	slot := block(initial, initial)
+	require.NoError(t, feed.observe(event.Event{
+		Context: event.TransactionContext{
+			NetworkMagic:    764824073,
+			SlotNumber:      slot,
+			TransactionHash: first,
+		},
+		Payload: event.TransactionEvent{
+			BlockHash: "canonical",
+			Outputs:   []ledger.TransactionOutput{output},
+		},
+	}, initial))
+	require.Len(t, feed.byOutput, 1)
+
+	// The block is 179 seconds old on arrival and 181 at the spend.
+	slot = block(now.Add(-maxBlockAge-time.Second), now.Add(-2*time.Second))
+	ref, err := shelley.NewShelleyTransactionInput(first, 0)
+	require.NoError(t, err)
+	spend := event.TransactionEvent{
+		BlockHash: "fork", Inputs: []ledger.TransactionInput{ref}, Outputs: []ledger.TransactionOutput{output},
+	}
+	ctx := event.TransactionContext{
+		NetworkMagic:    764824073,
+		SlotNumber:      slot,
+		TransactionHash: strings.Repeat("b", 64),
+	}
+	require.NoError(
+		t,
+		feed.observe(event.Event{Context: ctx, Payload: spend}, now),
+	)
+	require.Len(
+		t,
+		feed.byOutput,
+		1,
+		"a different fork cannot retire this output",
+	)
+	spend.BlockHash = "canonical"
+	require.NoError(
+		t,
+		feed.observe(event.Event{Context: ctx, Payload: spend}, now),
+	)
+	block(now, now)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(
+		w,
+		httptest.NewRequest(http.MethodGet, "/api/v1/pools", nil),
+	)
+	require.Equal(t, http.StatusOK, w.Code)
+	var result struct {
+		Count int `json:"count"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+	require.Zero(t, result.Count, "spent quote reappeared after recovery")
+	require.Empty(
+		t,
+		feed.oracles[0].GetAllPools(),
+		"stale replacement must not be accepted",
+	)
+	require.Empty(t, feed.byOutput)
 }

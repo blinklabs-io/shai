@@ -139,7 +139,13 @@ func (f *LiveFeed) observe(evt event.Event, now time.Time) error {
 			return nil
 		}
 		at := mainnetTime(ctx.SlotNumber)
-		if !recent(at, now) || !at.Equal(f.tip) || tx.BlockHash != f.tipHash {
+		if f.tip.IsZero() || !at.Equal(f.tip) || tx.BlockHash != f.tipHash {
+			return nil
+		}
+		// A block can age out while processing its transactions. Its
+		// inputs remain spent even when the replacement quote is too old.
+		if !recent(at, now) {
+			f.retireInputs(tx.Inputs)
 			return nil
 		}
 		return f.applyTransaction(ctx, tx, at, now)
@@ -168,9 +174,14 @@ func (f *LiveFeed) applyTransaction(
 			}
 		}
 	}
+	f.retireInputs(tx.Inputs)
+	return nil
+}
+
+func (f *LiveFeed) retireInputs(inputs []ledger.TransactionInput) {
 	// Replacements have already retired their old output. A spend left
 	// in the index closed a pool or produced an unusable successor.
-	for _, in := range tx.Inputs {
+	for _, in := range inputs {
 		if in == nil {
 			continue
 		}
@@ -186,7 +197,6 @@ func (f *LiveFeed) applyTransaction(
 			}
 		}
 	}
-	return nil
 }
 
 func (f *LiveFeed) applyLiveOutput(
