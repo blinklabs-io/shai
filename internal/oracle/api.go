@@ -78,6 +78,8 @@ type OracleAPI struct {
 	wsMu          sync.RWMutex
 	stopChan      chan struct{}
 	broadcastOnce sync.Once
+	// Register workers under wsMu so Stop can close admission before waiting.
+	workers sync.WaitGroup
 }
 
 // APIHandlerRegistrar registers API handlers on an HTTP mux.
@@ -432,6 +434,15 @@ func (a *OracleAPI) HandlePriceStream(w http.ResponseWriter, r *http.Request) {
 	})
 
 	a.wsMu.Lock()
+	select {
+	case <-a.stopChan:
+		a.wsMu.Unlock()
+		conn.close()
+		return
+	default:
+	}
+	a.workers.Add(1)
+	defer a.workers.Done()
 	a.wsConns[conn] = true
 	a.wsMu.Unlock()
 
@@ -460,27 +471,35 @@ func (a *OracleAPI) HandlePriceStream(w http.ResponseWriter, r *http.Request) {
 
 func (a *OracleAPI) startBroadcastPriceUpdates() {
 	a.broadcastOnce.Do(func() {
-		for _, o := range a.oracles {
-			go a.broadcastPriceUpdatesFromOracle(o)
+		a.wsMu.Lock()
+		defer a.wsMu.Unlock()
+		select {
+		case <-a.stopChan:
+			return
+		default:
 		}
-		go a.pingLoop()
+		for _, o := range a.oracles {
+			a.workers.Go(func() { a.broadcastPriceUpdatesFromOracle(o) })
+		}
+		a.workers.Go(a.pingLoop)
 	})
 }
 
-// Stop shuts down the API's background goroutines.
+// Stop closes registered streams and waits for their handlers and broadcasters.
 func (a *OracleAPI) Stop() {
 	a.wsMu.Lock()
-	for conn := range a.wsConns {
-		conn.close()
-		delete(a.wsConns, conn)
-	}
-	a.wsMu.Unlock()
-
 	select {
 	case <-a.stopChan:
 	default:
 		close(a.stopChan)
 	}
+	conns := a.wsConns
+	a.wsConns = nil
+	a.wsMu.Unlock()
+	for c := range conns {
+		c.close()
+	}
+	a.workers.Wait()
 }
 
 func (a *OracleAPI) broadcastPriceUpdatesFromOracle(o *Oracle) {

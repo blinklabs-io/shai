@@ -56,7 +56,7 @@ var mainnetLocators = map[string]PoolLocator{
 		Protocol: "minswap-v2",
 		Network:  "mainnet",
 		Addresses: []string{
-			"addr1z8snz7c4974vzdpxu65ruphl3zjdvtxw8strf2c2tmqnxz2j2c79gy9l76sdg0xwhd7r0c0kna0tycz4y5s6mlenh8pq0xmsha",
+			"addr1z84q0denmyep98ph3tmzwsmw0j7zau9ljmsqx6a4rvaau66j2c79gy9l76sdg0xwhd7r0c0kna0tycz4y5s6mlenh8pq777e2a",
 		},
 	},
 	"sundaeswap-v1": {
