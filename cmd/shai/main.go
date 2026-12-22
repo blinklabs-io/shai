@@ -26,8 +26,10 @@ const (
 )
 
 var cmdlineFlags struct {
-	configFile string
-	version    bool
+	configFile      string
+	version         bool
+	oracleOnly      bool
+	tlsCert, tlsKey string
 }
 
 func main() {
@@ -38,6 +40,9 @@ func main() {
 		"path to config file to load",
 	)
 	flag.BoolVar(&cmdlineFlags.version, "version", false, "show version")
+	flag.BoolVar(&cmdlineFlags.oracleOnly, "oracle-only", false, "follow live Mainnet pools without starting a wallet, node or transaction submission")
+	flag.StringVar(&cmdlineFlags.tlsCert, "oracle-tls-cert", "", "live oracle server certificate")
+	flag.StringVar(&cmdlineFlags.tlsKey, "oracle-tls-key", "", "live oracle server private key")
 	flag.Parse()
 
 	if cmdlineFlags.version {
@@ -55,6 +60,18 @@ func main() {
 	// Configure logging
 	logging.Configure()
 	logger := logging.GetLogger()
+
+	if cmdlineFlags.oracleOnly || cfg.Indexer.LiveOnly {
+		if err := runLive(cfg, cmdlineFlags.tlsCert, cmdlineFlags.tlsKey); err != nil {
+			logger.Error("live oracle stopped", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if cmdlineFlags.tlsCert != "" || cmdlineFlags.tlsKey != "" {
+		logger.Error("oracle TLS requires --oracle-only")
+		os.Exit(1)
+	}
 
 	// Start debug listener
 	if cfg.Debug.ListenPort > 0 {
