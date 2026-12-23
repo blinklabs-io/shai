@@ -61,15 +61,18 @@ func paginationTestOracle(
 // geniusyield plus 4 other-protocol orders from a second, so pages cross
 // oracle boundaries and the protocol filter has orders to exclude. The two
 // oracles share order IDs on different networks.
-func paginationTestMux() *http.ServeMux {
+func paginationTestMux(t *testing.T) *http.ServeMux {
+	t.Helper()
 	mux := http.NewServeMux()
-	NewMultiOracleAPI([]*Oracle{
+	api := NewMultiOracleAPI([]*Oracle{
 		paginationTestOracle("mainnet", map[string]int{"geniusyield": 60}),
 		paginationTestOracle(
 			"preview",
 			map[string]int{"geniusyield": 15, "other": 4},
 		),
-	}).RegisterHandlers(mux)
+	})
+	api.RegisterHandlers(mux)
+	t.Cleanup(api.Stop)
 	return mux
 }
 
@@ -148,7 +151,7 @@ func walkOrders(
 func TestOrderAPIPagesEveryOrderExactlyOnce(t *testing.T) {
 	t.Parallel()
 
-	mux := paginationTestMux()
+	mux := paginationTestMux(t)
 
 	all := walkOrders(t, mux, "", 7)
 	if len(all) != 60+15+4 {
@@ -174,7 +177,7 @@ func TestOrderAPIPagesEveryOrderExactlyOnce(t *testing.T) {
 func TestOrderAPIDefaultAndMaximumLimit(t *testing.T) {
 	t.Parallel()
 
-	mux := paginationTestMux()
+	mux := paginationTestMux(t)
 
 	code, body := getOrders(t, mux, url.Values{})
 	if code != http.StatusOK {
@@ -204,7 +207,7 @@ func TestOrderAPIDefaultAndMaximumLimit(t *testing.T) {
 func TestOrderAPIRejectsInvalidLimitAndCursor(t *testing.T) {
 	t.Parallel()
 
-	mux := paginationTestMux()
+	mux := paginationTestMux(t)
 
 	for _, limit := range []string{"0", "-1", "201", "abc", "1.5"} {
 		code, body := getOrders(t, mux, url.Values{"limit": {limit}})

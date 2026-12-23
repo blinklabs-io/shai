@@ -511,7 +511,9 @@ func TestOrderAPIServesTrackedOrder(t *testing.T) {
 	)
 
 	mux := http.NewServeMux()
-	NewOracleAPI(o).RegisterHandlers(mux)
+	api := NewOracleAPI(o)
+	api.RegisterHandlers(mux)
+	t.Cleanup(api.Stop)
 
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(
@@ -598,7 +600,9 @@ func TestOrderAPIReevaluatesActivityAtServingTime(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	NewOracleAPI(o).RegisterHandlers(mux)
+	api := NewOracleAPI(o)
+	api.RegisterHandlers(mux)
+	t.Cleanup(api.Stop)
 
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(
