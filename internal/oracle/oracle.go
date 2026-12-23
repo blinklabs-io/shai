@@ -556,13 +556,13 @@ func (o *Oracle) isSyntheticsProfile() bool {
 }
 
 func transactionInputs(txEvt event.TransactionEvent) []ledger.TransactionInput {
-	if len(txEvt.Inputs) > 0 {
-		return txEvt.Inputs
+	// Transaction.Consumed() honours phase-2 validity: an invalid transaction
+	// consumes only its collateral. TransactionEvent.Inputs lists the regular
+	// inputs regardless of validity, so it is only a fallback.
+	if txEvt.Transaction != nil {
+		return txEvt.Transaction.Consumed()
 	}
-	if txEvt.Transaction == nil {
-		return nil
-	}
-	return txEvt.Transaction.Consumed()
+	return txEvt.Inputs
 }
 
 func producedUTXOs(
