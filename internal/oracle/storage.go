@@ -41,9 +41,6 @@ const (
 type OracleStorage struct {
 	db    *badger.DB
 	cdpMu sync.Mutex
-	// afterCDPRollbackEntry, when set, runs after each journal entry a CDP
-	// rollback commits. Tests use it to stop a rollback part-way through.
-	afterCDPRollbackEntry func() error
 }
 
 type cdpUndoRecord struct {
@@ -448,11 +445,6 @@ func (s *OracleStorage) RollbackCDPStates(
 		for _, entry := range undoRecords {
 			if err := s.rollbackCDPUndoRecord(entry.key, entry.record); err != nil {
 				return nil, err
-			}
-			if s.afterCDPRollbackEntry != nil {
-				if err := s.afterCDPRollbackEntry(); err != nil {
-					return nil, err
-				}
 			}
 		}
 	}

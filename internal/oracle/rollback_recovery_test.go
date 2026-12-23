@@ -15,7 +15,6 @@
 package oracle
 
 import (
-	"errors"
 	"strings"
 	"testing"
 
@@ -80,16 +79,24 @@ func TestButaneRollbackInterruptedMidJournalCompletesOnRestart(t *testing.T) {
 		}
 	}
 
-	errInterrupted := errors.New("rollback interrupted")
-	storage.afterCDPRollbackEntry = func() error { return errInterrupted }
-	err := o.handleRollback(event.RollbackEvent{
-		SlotNumber: profile.InterceptSlot,
-		BlockHash:  profile.InterceptHash,
-	})
-	if !errors.Is(err, errInterrupted) {
-		t.Fatalf("expected interrupted rollback error, got %v", err)
+	// A crash after the rollback was recorded and one journal entry was
+	// reversed: the intermediate CDP is current and the seed is missing.
+	firstInvalidSlot := firstRolledBackSlot(profile.InterceptSlot)
+	if _, err := storage.beginRollback("mainnet", "butane", firstInvalidSlot); err != nil {
+		t.Fatalf("failed to record rollback: %v", err)
 	}
-	storage.afterCDPRollbackEntry = nil
+	entries, done, err := storage.loadNewestCDPRollbackSlot(
+		"mainnet", "butane", firstInvalidSlot,
+	)
+	if err != nil || done || len(entries) != 1 {
+		t.Fatalf("expected one newest undo entry: done=%v n=%d err=%v", done, len(entries), err)
+	}
+	if err := storage.rollbackCDPUndoRecord(entries[0].key, entries[0].record); err != nil {
+		t.Fatalf("failed to reverse one undo record: %v", err)
+	}
+	if _, err := storage.LoadCDPState("mainnet", "butane", seedID); err == nil {
+		t.Fatal("expected the seed CDP to be missing before restart")
+	}
 
 	restarted := New(nil, &profile, NewButaneParser())
 	restarted.storage = storage
