@@ -124,6 +124,42 @@ type V3PoolDatum struct {
 }
 
 func (d *V3PoolDatum) UnmarshalCBOR(cborData []byte) error {
+	var constructor cbor.ConstructorDecoder
+	if _, err := cbor.Decode(cborData, &constructor); err == nil {
+		if constructor.Tag() != 0 {
+			return fmt.Errorf("invalid V3 constructor")
+		}
+		// The deployed V3 validator uses basis points and has no fee-finalized field.
+		var raw struct {
+			cbor.StructAsArray
+			Identifier    []byte
+			Assets        Assets
+			CirculatingLp uint64
+			Bid           uint64
+			Ask           uint64
+			FeeManager    OptionalMultisigScript
+			MarketOpen    uint64
+			ProtocolFees  uint64
+		}
+		if _, err := cbor.Decode(constructor.Fields(), &raw); err != nil {
+			return err
+		}
+		if len(raw.Identifier) != 28 || raw.Bid > FeeDenom || raw.Ask > FeeDenom {
+			return fmt.Errorf("invalid V3 identifier or fees")
+		}
+		*d = V3PoolDatum{
+			Identifier:           raw.Identifier,
+			Assets:               raw.Assets,
+			CirculatingLp:        raw.CirculatingLp,
+			BidFeesPer10Thousand: Fees{Numerator: raw.Bid, Denominator: FeeDenom},
+			AskFeesPer10Thousand: Fees{Numerator: raw.Ask, Denominator: FeeDenom},
+			FeeManager:           raw.FeeManager,
+			MarketOpen:           raw.MarketOpen,
+			ProtocolFees:         raw.ProtocolFees,
+		}
+		d.SetCbor(cborData)
+		return nil
+	}
 	type tV3PoolDatum V3PoolDatum
 	var tmp tV3PoolDatum
 	if _, err := cbor.Decode(cborData, &tmp); err != nil {

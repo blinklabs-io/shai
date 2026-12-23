@@ -153,14 +153,6 @@ func (p *Parser) parseV3Datum(
 		return nil, fmt.Errorf("failed to decode SundaeSwap V3 datum: %w", err)
 	}
 
-	// Generate pool ID from asset pair
-	poolId := GeneratePoolId(
-		poolDatum.Assets.AssetA.PolicyId,
-		poolDatum.Assets.AssetA.AssetName,
-		poolDatum.Assets.AssetB.PolicyId,
-		poolDatum.Assets.AssetB.AssetName,
-	)
-
 	// Calculate effective fee from bid/ask fees using integer arithmetic
 	// Fees are stored as (numerator, denominator) fractions
 	bidNum := poolDatum.BidFeesPer10Thousand.Numerator
@@ -222,6 +214,27 @@ func (p *Parser) parseV3Datum(
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to extract reserves: %w", err)
+	}
+
+	// Separate pools can trade the same pair. Use the on-chain identifier
+	// and exclude the accrued protocol balance from tradable ADA.
+	poolId := hex.EncodeToString(poolDatum.Identifier)
+	if len(poolDatum.Identifier) != 28 {
+		poolId = GeneratePoolId(assetA.PolicyId, assetA.Name, assetB.PolicyId, assetB.Name)
+	} else {
+		var ada *uint64
+		switch {
+		case assetA.IsLovelace():
+			ada = &reserveA
+		case assetB.IsLovelace():
+			ada = &reserveB
+		}
+		if ada != nil {
+			if *ada < poolDatum.ProtocolFees {
+				return nil, fmt.Errorf("protocol fees exceed ADA balance")
+			}
+			*ada -= poolDatum.ProtocolFees
+		}
 	}
 
 	return &PoolState{
