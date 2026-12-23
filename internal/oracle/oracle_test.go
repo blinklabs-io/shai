@@ -20,10 +20,23 @@ import (
 	"time"
 
 	"github.com/blinklabs-io/adder/event"
+	"go.uber.org/goleak"
 
 	"github.com/blinklabs-io/shai/common"
 	"github.com/blinklabs-io/shai/internal/config"
+	"github.com/blinklabs-io/shai/internal/indexer"
 )
+
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
+}
+
+func newTestIndexer(t *testing.T) *indexer.Indexer {
+	t.Helper()
+	idx := indexer.New()
+	t.Cleanup(idx.Stop)
+	return idx
+}
 
 func TestOracleNewUsesSyntheticsCDPAddresses(t *testing.T) {
 	cdpAddress := IndigoCDPContractAddress

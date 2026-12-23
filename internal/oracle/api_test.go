@@ -19,12 +19,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/blinklabs-io/shai/common"
 	shaiprice "github.com/blinklabs-io/shai/price"
 	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCheckWebSocketOriginNoOrigin(t *testing.T) {
@@ -83,6 +85,7 @@ func TestHandleListPools(t *testing.T) {
 	api := NewOracleAPI(newTestOracleWithPools())
 	mux := http.NewServeMux()
 	api.RegisterHandlers(mux)
+	t.Cleanup(api.Stop)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/pools", nil)
 	rr := httptest.NewRecorder()
@@ -107,6 +110,7 @@ func TestHandleListPoolsProtocolFilter(t *testing.T) {
 	api := NewOracleAPI(newTestOracleWithPools())
 	mux := http.NewServeMux()
 	api.RegisterHandlers(mux)
+	t.Cleanup(api.Stop)
 
 	req := httptest.NewRequest(
 		http.MethodGet,
@@ -138,6 +142,7 @@ func TestHandleGetPool(t *testing.T) {
 	api := NewOracleAPI(newTestOracleWithPools())
 	mux := http.NewServeMux()
 	api.RegisterHandlers(mux)
+	t.Cleanup(api.Stop)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/pools/pool-1", nil)
 	rr := httptest.NewRecorder()
@@ -159,6 +164,7 @@ func TestHandleGetPoolNotFound(t *testing.T) {
 	api := NewOracleAPI(newTestOracleWithPools())
 	mux := http.NewServeMux()
 	api.RegisterHandlers(mux)
+	t.Cleanup(api.Stop)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/pools/missing", nil)
 	rr := httptest.NewRecorder()
@@ -222,6 +228,7 @@ func TestHandleGetPoolVolume(t *testing.T) {
 	})
 	mux := http.NewServeMux()
 	api.RegisterHandlers(mux)
+	t.Cleanup(api.Stop)
 
 	req := httptest.NewRequest(
 		http.MethodGet,
@@ -264,6 +271,7 @@ func TestHandleGetPoolVolumeUnavailable(t *testing.T) {
 	api := NewOracleAPI(oracle)
 	mux := http.NewServeMux()
 	api.RegisterHandlers(mux)
+	t.Cleanup(api.Stop)
 
 	req := httptest.NewRequest(
 		http.MethodGet,
@@ -282,6 +290,7 @@ func TestHandleGetPoolVolumeNotFound(t *testing.T) {
 	api := NewOracleAPI(newTestOracleWithPools())
 	mux := http.NewServeMux()
 	api.RegisterHandlers(mux)
+	t.Cleanup(api.Stop)
 
 	req := httptest.NewRequest(
 		http.MethodGet,
@@ -345,6 +354,7 @@ func TestHandleGetPoolVolumeTrackerError(t *testing.T) {
 	})
 	mux := http.NewServeMux()
 	api.RegisterHandlers(mux)
+	t.Cleanup(api.Stop)
 
 	req := httptest.NewRequest(
 		http.MethodGet,
@@ -373,6 +383,7 @@ func TestHandleListPrices(t *testing.T) {
 	api := NewOracleAPI(newTestOracleWithPools())
 	mux := http.NewServeMux()
 	api.RegisterHandlers(mux)
+	t.Cleanup(api.Stop)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/prices", nil)
 	rr := httptest.NewRecorder()
@@ -447,6 +458,7 @@ func TestHandleADAUSDPriceFromLocalPools(t *testing.T) {
 	api := NewOracleAPI(o)
 	mux := http.NewServeMux()
 	api.RegisterHandlers(mux)
+	t.Cleanup(api.Stop)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/prices/ada-usd", nil)
 	rr := httptest.NewRecorder()
@@ -482,6 +494,7 @@ func TestHandleADAUSDPriceUnavailableWithoutDiversity(t *testing.T) {
 	api := NewOracleAPI(newTestOracleWithPools())
 	mux := http.NewServeMux()
 	api.RegisterHandlers(mux)
+	t.Cleanup(api.Stop)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/prices/ada-usd", nil)
 	rr := httptest.NewRecorder()
@@ -522,6 +535,7 @@ func TestHandleListPoolsMultipleOracles(t *testing.T) {
 	})
 	mux := http.NewServeMux()
 	api.RegisterHandlers(mux)
+	t.Cleanup(api.Stop)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/pools", nil)
 	rr := httptest.NewRecorder()
@@ -674,4 +688,59 @@ func waitForSubscriber(t *testing.T, o *Oracle) {
 			}
 		}
 	}
+}
+
+func TestPriceStreamLateUpgrade(t *testing.T) {
+	api := NewOracleAPI(newTestOracleWithPools())
+	mux := http.NewServeMux()
+	api.RegisterHandlers(mux)
+	returned := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(returned)
+		// This request reached the server before shutdown but upgrades late.
+		api.Stop()
+		mux.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/prices"
+	conn, _, err := websocket.DefaultDialer.Dial(url, nil)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	select {
+	case <-returned:
+		require.Zero(t, api.WebSocketClientCount())
+	case <-time.After(2 * time.Second):
+		t.Fatalf("late WebSocket handler still running after Stop (%d registered)", api.WebSocketClientCount())
+	}
+}
+
+func TestPriceStreamConcurrentStop(t *testing.T) {
+	o := newTestOracleWithPools()
+	api := NewOracleAPI(o)
+	mux := http.NewServeMux()
+	api.RegisterHandlers(mux)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/prices"
+	conn, _, err := websocket.DefaultDialer.Dial(url, nil)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	waitForSubscriber(t, o)
+	waitForWebSocketClients(t, api, 1)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			<-start
+			api.Stop()
+			o.subMu.RLock()
+			defer o.subMu.RUnlock()
+			if len(o.subscribers) != 0 {
+				t.Error("Stop returned before the broadcaster unsubscribed")
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	require.Zero(t, api.WebSocketClientCount())
 }

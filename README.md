@@ -16,7 +16,7 @@ Shai is a Cardano Multi-DEX oracle and matcher bot. It monitors the blockchain f
 
 ### Prerequisites
 
-- Go 1.26.10 or later
+- Go 1.26.11 or later
 - Access to a Cardano node (for topology/peer connections)
 
 ### Build
@@ -44,18 +44,20 @@ Shai can be configured via YAML file, environment variables, or both.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
+| `CARDANO_TOPOLOGY` | Path to Cardano topology file | - |
+| `DEBUG_PORT` | pprof debug server port (0 to disable) | `0` |
+| `INDEXER_LIVE_ONLY` | Follow current Mainnet pools without wallet or submission | `false` |
+| `INDEXER_SOCKET_PATH` | Upstream node Unix socket path | - |
+| `INDEXER_TCP_ADDRESS` | Upstream node TCP address | - |
+| `LOGGING_LEVEL` | Log level (`debug`, `info`, `warn`, `error`) | `info` |
+| `MNEMONIC` | Wallet seed phrase (standard mode only) | Auto-generated |
 | `NETWORK` | Cardano network (`mainnet`, `preprod`, `preview`) | `mainnet` |
-| `PROFILES` | Comma-separated list of profiles to enable | `spectrum,teddyswap` |
-| `MNEMONIC` | Wallet seed phrase (auto-generates if not set) | - |
-| `STORAGE_DIR` | BadgerDB storage location | `./.shai` |
+| `ORACLE_API_ADDRESS` | Oracle listener. Live mode requires TLS or a loopback address such as `127.0.0.1:8090` | `:8090` |
 | `PORT` | NtN listen port | `3000` |
 | `PORT_NTC` | NtC listen port | `3099` |
-| `LOGGING_LEVEL` | Log level (`debug`, `info`, `warn`, `error`) | `info` |
-| `CARDANO_TOPOLOGY` | Path to Cardano topology file | - |
-| `INDEXER_TCP_ADDRESS` | Upstream node TCP address | - |
-| `INDEXER_SOCKET_PATH` | Upstream node Unix socket path | - |
+| `PROFILES` | Comma-separated list of profiles to enable | `spectrum,teddyswap` |
+| `STORAGE_DIR` | BadgerDB storage location | `./.shai` |
 | `SUBMIT_URL` | Transaction submission API URL | - |
-| `DEBUG_PORT` | pprof debug server port (0 to disable) | `0` |
 
 ### YAML Configuration
 
@@ -139,9 +141,23 @@ Testnet oracle coverage:
 ./shai -version
 ```
 
-### Example: Oracle Mode
+### Live Mainnet prices
 
-Track pool prices across multiple DEXs:
+Use a Mainnet relay such as Dingo. This mode starts at the current tip
+without creating a wallet, submitting transactions or opening a database.
+
+```bash
+NETWORK=mainnet PROFILES=minswap-v2,sundaeswap-v3 \
+  INDEXER_TCP_ADDRESS=127.0.0.1:3001 \
+  ORACLE_API_ADDRESS=127.0.0.1:8090 ./shai --oracle-only
+```
+
+[How Shai gets a price](docs/live-prices.md) explains pool reserves, ADA/USD,
+WebSocket updates, spread alerts, TLS and what happens after a reconnect.
+
+### Standard oracle profiles
+
+Standard startup includes wallet setup even with only oracle profiles selected.
 
 ```bash
 export NETWORK=mainnet

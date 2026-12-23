@@ -88,6 +88,56 @@ func (d *V2PoolDatum) UnmarshalCBOR(cborData []byte) error {
 		)
 	}
 
+	// The on-chain encoding wraps the stake credential and stores the
+	// two directional fees as separate fields. Older fixtures group them.
+	var fields []cbor.RawMessage
+	if _, err := cbor.Decode(tmpConstr.Fields(), &fields); err != nil {
+		return err
+	}
+	if len(fields) == 10 {
+		var raw struct {
+			cbor.StructAsArray
+			Stake          cbor.ConstructorDecoder
+			AssetA         Asset
+			AssetB         Asset
+			TotalLiquidity uint64
+			ReserveA       uint64
+			ReserveB       uint64
+			FeeA           uint64
+			FeeB           uint64
+			Sharing        OptionalUint64
+			Dynamic        Bool
+		}
+		if _, err := cbor.Decode(tmpConstr.Fields(), &raw); err != nil {
+			return err
+		}
+		if raw.Stake.Tag() != 0 {
+			return fmt.Errorf("invalid stake reference")
+		}
+		var ref struct {
+			cbor.StructAsArray
+			Credential Credential
+		}
+		if _, err := cbor.Decode(raw.Stake.Fields(), &ref); err != nil {
+			return err
+		}
+		if raw.FeeA > FeeDenom || raw.FeeB > FeeDenom {
+			return fmt.Errorf("invalid Minswap V2 fee")
+		}
+		*d = V2PoolDatum{
+			StakeCredential:     ref.Credential,
+			AssetA:              raw.AssetA,
+			AssetB:              raw.AssetB,
+			TotalLiquidity:      raw.TotalLiquidity,
+			ReserveA:            raw.ReserveA,
+			ReserveB:            raw.ReserveB,
+			BaseFee:             BaseFee{FeeANumerator: raw.FeeA, FeeBNumerator: raw.FeeB},
+			FeeSharingNumerator: raw.Sharing,
+			AllowDynamicFee:     raw.Dynamic,
+		}
+		d.SetCbor(cborData)
+		return nil
+	}
 	type tV2PoolDatum V2PoolDatum
 	var tmp tV2PoolDatum
 	if _, err := cbor.Decode(tmpConstr.Fields(), &tmp); err != nil {

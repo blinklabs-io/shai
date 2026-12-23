@@ -50,6 +50,7 @@ type TopologyConfigHost struct {
 }
 
 type IndexerConfig struct {
+	LiveOnly   bool   `yaml:"liveOnly" envconfig:"INDEXER_LIVE_ONLY"`
 	Address    string `yaml:"address"    envconfig:"INDEXER_TCP_ADDRESS"`
 	SocketPath string `yaml:"socketPath" envconfig:"INDEXER_SOCKET_PATH"`
 }

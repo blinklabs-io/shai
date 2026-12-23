@@ -28,7 +28,6 @@ import (
 	lcommon "github.com/blinklabs-io/gouroboros/ledger/common"
 	"github.com/blinklabs-io/gouroboros/ledger/mary"
 	"github.com/blinklabs-io/gouroboros/ledger/shelley"
-	"github.com/blinklabs-io/shai/internal/indexer"
 	"github.com/blinklabs-io/shai/internal/storage"
 	"github.com/blinklabs-io/shai/price/djed"
 	"github.com/stretchr/testify/require"
@@ -82,7 +81,7 @@ func (s *testDjedStorage) LoadDjedState(
 func TestDjedOracleTracksSpendRollbackAndRestart(t *testing.T) {
 	stateStorage := &testDjedStorage{}
 	oracle := NewDjedOracle(
-		indexer.New(),
+		newTestIndexer(t),
 		"mainnet",
 		djed.MainnetOracleAddress,
 		stateStorage,
@@ -138,7 +137,7 @@ func TestDjedOracleTracksSpendRollbackAndRestart(t *testing.T) {
 	require.Equal(t, saves, stateStorage.saves)
 
 	restarted := NewDjedOracle(
-		indexer.New(),
+		newTestIndexer(t),
 		"mainnet",
 		djed.MainnetOracleAddress,
 		stateStorage,
@@ -153,7 +152,7 @@ func TestDjedOracleReturnsPersistenceErrorsWithoutChangingMemory(t *testing.T) {
 	saveErr := errors.New("disk unavailable")
 	stateStorage := &testDjedStorage{saveErr: saveErr}
 	oracle := NewDjedOracle(
-		indexer.New(),
+		newTestIndexer(t),
 		"mainnet",
 		djed.MainnetOracleAddress,
 		stateStorage,
@@ -180,7 +179,7 @@ func TestDjedOracleReturnsPersistenceErrorsWithoutChangingMemory(t *testing.T) {
 func TestDjedOracleIgnoresMalformedChainOutputs(t *testing.T) {
 	stateStorage := &testDjedStorage{}
 	oracle := NewDjedOracle(
-		indexer.New(),
+		newTestIndexer(t),
 		"mainnet",
 		djed.MainnetOracleAddress,
 		stateStorage,
@@ -214,7 +213,7 @@ func TestDjedOracleIgnoresMalformedChainOutputs(t *testing.T) {
 func TestDjedOracleIgnoresOutputWithForeignAsset(t *testing.T) {
 	stateStorage := &testDjedStorage{}
 	oracle := NewDjedOracle(
-		indexer.New(),
+		newTestIndexer(t),
 		"mainnet",
 		djed.MainnetOracleAddress,
 		stateStorage,
@@ -241,7 +240,7 @@ func TestDjedOracleIgnoresOutputWithForeignAsset(t *testing.T) {
 func TestDjedOraclePrunesSpentHistoryBeyondStabilityWindow(t *testing.T) {
 	stateStorage := &testDjedStorage{}
 	oracle := NewDjedOracle(
-		indexer.New(),
+		newTestIndexer(t),
 		"mainnet",
 		djed.MainnetOracleAddress,
 		stateStorage,
@@ -293,7 +292,7 @@ func TestDjedOraclePrunesSpentHistoryBeyondStabilityWindow(t *testing.T) {
 func TestDjedOracleIngestsOutputExpiredAgainstIngestClock(t *testing.T) {
 	stateStorage := &testDjedStorage{}
 	oracle := NewDjedOracle(
-		indexer.New(),
+		newTestIndexer(t),
 		"mainnet",
 		djed.MainnetOracleAddress,
 		stateStorage,
@@ -345,7 +344,7 @@ func TestDjedOracleParsesOutputsOwnAssets(t *testing.T) {
 
 	stateStorage := &testDjedStorage{}
 	oracle := NewDjedOracle(
-		indexer.New(),
+		newTestIndexer(t),
 		"mainnet",
 		djed.MainnetOracleAddress,
 		stateStorage,
@@ -377,7 +376,7 @@ func TestDjedOracleRestoreFailureNamesStorageKey(t *testing.T) {
 		},
 	}
 	oracle := NewDjedOracle(
-		indexer.New(),
+		newTestIndexer(t),
 		"mainnet",
 		djed.MainnetOracleAddress,
 		stateStorage,
@@ -392,7 +391,7 @@ func TestDjedOracleLoadFailureNamesStorageKey(t *testing.T) {
 	loadErr := errors.New("unmarshal Djed state: unexpected end of JSON input")
 	stateStorage := &testDjedStorage{loadErr: loadErr}
 	oracle := NewDjedOracle(
-		indexer.New(),
+		newTestIndexer(t),
 		"mainnet",
 		djed.MainnetOracleAddress,
 		stateStorage,
@@ -406,7 +405,7 @@ func TestDjedOracleReplayedOutputIsNotPersistedAgain(t *testing.T) {
 	t.Parallel()
 	stateStorage := &testDjedStorage{}
 	oracle := NewDjedOracle(
-		indexer.New(),
+		newTestIndexer(t),
 		"mainnet",
 		djed.MainnetOracleAddress,
 		stateStorage,

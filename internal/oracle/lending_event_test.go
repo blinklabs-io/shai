@@ -27,7 +27,6 @@ import (
 	lcommon "github.com/blinklabs-io/gouroboros/ledger/common"
 	"github.com/blinklabs-io/shai/dex/liqwid"
 	"github.com/blinklabs-io/shai/internal/config"
-	"github.com/blinklabs-io/shai/internal/indexer"
 	"github.com/dgraph-io/badger/v4"
 )
 
@@ -227,7 +226,7 @@ func TestLendingOracleLoadPersistedStatesFiltersByProtocol(t *testing.T) {
 
 func TestLendingOracleStartRequiresInjectedStorage(t *testing.T) {
 	o := NewLendingOracle(
-		indexer.New(),
+		newTestIndexer(t),
 		&config.Profile{
 			Name: "lending",
 			Type: config.ProfileTypeLending,
