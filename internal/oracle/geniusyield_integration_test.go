@@ -327,6 +327,9 @@ func TestGeniusYieldRollbackRestoresSpentOrder(t *testing.T) {
 	replacementHash := strings.Repeat("e", 64)
 	replacement := event.NewTransactionEventFromTx(tx, false)
 	replacement.BlockHash = strings.Repeat("f", 64)
+	// transactionInputs reads the consumed inputs from Transaction when it is
+	// set, so drop it and let the explicit Inputs below define the spend.
+	replacement.Transaction = nil
 	replacement.Inputs = []ledger.TransactionInput{
 		mustTestInput(t, mainnetOrderTxHash, 0),
 	}

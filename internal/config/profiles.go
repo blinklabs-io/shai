@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/blinklabs-io/shai/dex"
+	"github.com/blinklabs-io/shai/dex/butane"
 	"github.com/blinklabs-io/shai/dex/geniusyield"
 	"github.com/blinklabs-io/shai/price/djed"
 )
@@ -12,7 +13,10 @@ import (
 // locator registry in the public dex package, so the service config and the
 // library share a single source of truth for pool script addresses.
 func poolAddrs(protocol string) []ProfileConfigAddress {
-	addrs := dex.PoolAddresses(protocol)
+	return profileAddrs(dex.PoolAddresses(protocol))
+}
+
+func profileAddrs(addrs []string) []ProfileConfigAddress {
 	out := make([]ProfileConfigAddress, 0, len(addrs))
 	for _, a := range addrs {
 		out = append(out, ProfileConfigAddress{Address: a})
@@ -74,8 +78,13 @@ type OracleProfileConfig struct {
 
 // SyntheticsProfileConfig contains configuration for synthetics protocols.
 type SyntheticsProfileConfig struct {
-	Protocol     string                 // Protocol name (e.g., "indigo")
-	CDPAddresses []ProfileConfigAddress // CDP contract addresses to monitor
+	Protocol              string                 // Protocol name (e.g., "butane")
+	CDPAddresses          []ProfileConfigAddress // Exact CDP addresses to monitor
+	CDPPaymentCredentials []string               // CDP payment credentials to monitor
+	// CDPNFTPolicy is the hex-encoded minting policy of the per-position
+	// pointer NFT a CDP UTxO carries. Anyone can pay to a script address,
+	// so an output at a CDP credential without that NFT is not a CDP.
+	CDPNFTPolicy string
 }
 
 // OrderbookProfileConfig contains configuration for order-book protocols.
@@ -386,6 +395,20 @@ var Profiles = map[string]map[string]Profile{
 				Protocol:                "geniusyield",
 				OrderPaymentCredentials: geniusyield.GetOrderPaymentCredentials(),
 				OrderNFTPolicy:          geniusyield.OrderNFTPolicy,
+			},
+		},
+		"butane": {
+			Name: "butane",
+			Type: ProfileTypeSynthetics,
+			// Mainnet block 10409939, produced 2024-06-06. It precedes the
+			// earliest transaction at the CDP payment credential (block
+			// 11512912), so a sync from here sees every CDP.
+			InterceptSlot: 126083269,
+			InterceptHash: "64818ae4aab96778eae64cc140b13875f42b9b9f432e755f89dafaeadc1c8ee3",
+			Config: SyntheticsProfileConfig{
+				Protocol:              "butane",
+				CDPPaymentCredentials: butane.GetCDPPaymentCredentials(),
+				CDPNFTPolicy:          butane.SyntheticPolicyId,
 			},
 		},
 		"geniusyield": {

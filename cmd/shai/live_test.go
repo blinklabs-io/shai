@@ -97,7 +97,7 @@ func TestLiveOnlyReconnectAtTip(t *testing.T) {
 			)),
 		)
 		require.NoError(t, err)
-		defer func() { _ = server.Close() }()
+		defer func() { _ = server.Close(context.Background()) }()
 		select {
 		case <-next:
 		case <-time.After(6 * time.Second):

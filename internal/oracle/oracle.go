@@ -91,15 +91,19 @@ type Oracle struct {
 	orderPaymentCredentials map[string]struct{}
 	// orderNFTPolicy is the minting policy of the NFT that identifies a
 	// genuine order UTxO, when the profile declares one.
-	orderNFTPolicy *ledger_common.Blake2b224
-	storage        *OracleStorage
-	stopChan       chan struct{}
-	subscribers    []chan *PriceUpdate
-	subMu          sync.RWMutex
-	stopped        bool
-	dropCount      atomic.Uint64
-	mempoolMgr     *MempoolStateManager
-	activity       *ActivityTracker
+	orderNFTPolicy        *ledger_common.Blake2b224
+	cdpPaymentCredentials map[string]struct{}
+	// cdpNFTPolicy is the minting policy of the per-position pointer NFT a
+	// genuine CDP UTxO carries, when the profile declares one.
+	cdpNFTPolicy *ledger_common.Blake2b224
+	storage      *OracleStorage
+	stopChan     chan struct{}
+	subscribers  []chan *PriceUpdate
+	subMu        sync.RWMutex
+	stopped      bool
+	dropCount    atomic.Uint64
+	mempoolMgr   *MempoolStateManager
+	activity     *ActivityTracker
 }
 
 // New creates a new Oracle instance
@@ -123,6 +127,7 @@ func New(
 		poolAddresses:           make(map[string]struct{}),
 		orderAddresses:          make(map[string]struct{}),
 		orderPaymentCredentials: make(map[string]struct{}),
+		cdpPaymentCredentials:   make(map[string]struct{}),
 		stopChan:                make(chan struct{}),
 		mempoolMgr:              NewMempoolStateManager(),
 		activity:                activity,
@@ -139,6 +144,21 @@ func (o *Oracle) addProfileAddresses() {
 		o.addPoolAddresses(profileConfig.PoolAddresses)
 	case config.SyntheticsProfileConfig:
 		o.addPoolAddresses(profileConfig.CDPAddresses)
+		for _, credential := range profileConfig.CDPPaymentCredentials {
+			o.cdpPaymentCredentials[credential] = struct{}{}
+		}
+		if profileConfig.CDPNFTPolicy != "" {
+			policy, err := hex.DecodeString(profileConfig.CDPNFTPolicy)
+			if err != nil || len(policy) != ledger_common.Blake2b224Size {
+				panic(fmt.Sprintf(
+					"profile %s declares an invalid CDP NFT policy %q",
+					o.profile.Name,
+					profileConfig.CDPNFTPolicy,
+				))
+			}
+			policyId := ledger_common.NewBlake2b224(policy)
+			o.cdpNFTPolicy = &policyId
+		}
 	case config.OrderbookProfileConfig:
 		for _, addr := range profileConfig.OrderAddresses {
 			o.orderAddresses[addr.Address] = struct{}{}
@@ -348,7 +368,14 @@ func (o *Oracle) handleTransaction(
 	cfg := config.GetConfig()
 	cdpParser, hasCDPParser := o.parser.(CDPParser)
 	if hasCDPParser && o.isSyntheticsProfile() {
-		o.deleteSpentCDPStates(logger, cdpParser, transactionInputs(txEvt))
+		return o.handleCDPTransaction(
+			logger,
+			cdpParser,
+			cfg.Network,
+			txEvt.BlockHash,
+			ctx,
+			txEvt,
+		)
 	}
 	if orderParser, ok := o.parser.(OrderParser); ok && o.isOrderbookProfile() {
 		return o.handleOrderTransaction(
@@ -371,18 +398,6 @@ func (o *Oracle) handleTransaction(
 			continue
 		}
 		if utxo.Output.Datum() == nil {
-			continue
-		}
-
-		if hasCDPParser && o.isSyntheticsProfile() {
-			o.handleProducedCDPOutput(
-				logger,
-				cdpParser,
-				cfg.Network,
-				txEvt.BlockHash,
-				ctx,
-				utxo,
-			)
 			continue
 		}
 
@@ -474,115 +489,127 @@ func (o *Oracle) handleTransaction(
 	return nil
 }
 
-func (o *Oracle) handleProducedCDPOutput(
+func (o *Oracle) handleCDPTransaction(
 	logger *slog.Logger,
 	parser CDPParser,
 	network string,
 	blockHash string,
 	ctx event.TransactionContext,
-	utxo ledger.Utxo,
-) {
+	txEvt event.TransactionEvent,
+) error {
 	now := time.Now()
-	datum := utxo.Output.Datum()
-	if datum == nil {
-		logger.Debug(
-			"skipping produced CDP output without datum",
-			"txHash", ctx.TransactionHash,
-			"outputIndex", utxo.Id.Index(),
-		)
-		return
+	produced := make([]*CDPState, 0)
+	producedOutputs, err := producedUTXOs(txEvt, ctx.TransactionHash)
+	if err != nil {
+		return err
 	}
-
-	state, err := parser.ParseCDPDatum(
-		datum.Cbor(),
-		ctx.TransactionHash,
-		utxo.Id.Index(),
-		ctx.SlotNumber,
-		now,
-	)
-	if err != nil || state == nil {
-		return
-	}
-
-	state.Network = network
-	state.Protocol = parser.Protocol()
-	state.BlockHash = blockHash
-	state.UpdatedAt = now
-
-	o.cdpsMu.Lock()
-	if o.cdps == nil {
-		o.cdps = make(map[string]*CDPState)
-	}
-	o.cdps[state.CDPId] = state
-	o.cdpsMu.Unlock()
-
-	if err := o.storage.SaveCDPState(state); err != nil {
-		logger.Error(
-			"failed to persist CDP state",
-			"error", err,
-			"cdpId", state.CDPId,
-		)
-	}
-
-	logger.Debug(
-		"CDP state updated",
-		"cdpId", state.CDPId,
-		"protocol", state.Protocol,
-		"slot", state.Slot,
-	)
-}
-
-func (o *Oracle) deleteSpentCDPStates(
-	logger *slog.Logger,
-	parser CDPParser,
-	inputs []ledger.TransactionInput,
-) {
-	for _, input := range inputs {
-		cdpId := parser.CDPIdForOutput(input.Id().String(), input.Index())
-		state, ok := o.deleteCDPStateByID(cdpId)
-		if !ok {
+	for _, utxo := range producedOutputs {
+		if !o.isPoolAddress(utxo.Output.Address().String()) {
 			continue
 		}
-		network := state.Network
-		if network == "" {
-			network = config.GetConfig().Network
-		}
-		protocol := state.Protocol
-		if protocol == "" {
-			protocol = parser.Protocol()
-		}
-		if err := o.storage.DeleteCDPState(
-			network,
-			protocol,
-			cdpId,
-		); err != nil {
-			logger.Error(
-				"failed to delete spent CDP state",
-				"error", err,
-				"cdpId", cdpId,
+		// A script address can be paid to by anyone, so the pointer NFT the
+		// output carries is what separates a real position from an
+		// arbitrary UTxO parked at the CDP script's payment credential.
+		if !o.hasCDPNFT(utxo.Output) {
+			logger.Warn(
+				"skipping CDP address output without its pointer NFT",
+				"txHash", ctx.TransactionHash,
+				"outputIndex", utxo.Id.Index(),
 			)
 			continue
 		}
-		logger.Debug(
-			"deleted spent CDP state",
-			"cdpId", cdpId,
-			"protocol", parser.Protocol(),
+		datum := utxo.Output.Datum()
+		if datum == nil {
+			continue
+		}
+		state, err := parser.ParseCDPDatum(
+			datum.Cbor(),
+			ctx.TransactionHash,
+			utxo.Id.Index(),
+			ctx.SlotNumber,
+			now,
 		)
+		if err != nil {
+			logger.Debug(
+				"skipping invalid CDP datum",
+				"error", err,
+				"txHash", ctx.TransactionHash,
+				"outputIndex", utxo.Id.Index(),
+			)
+			continue
+		}
+		if state == nil {
+			continue
+		}
+		state.Network = network
+		state.Protocol = parser.Protocol()
+		state.BlockHash = blockHash
+		state.UpdatedAt = now
+		produced = append(produced, state)
 	}
-}
 
-func (o *Oracle) deleteCDPStateByID(cdpId string) (*CDPState, bool) {
 	o.cdpsMu.Lock()
 	defer o.cdpsMu.Unlock()
 	if o.cdps == nil {
-		return nil, false
+		o.cdps = make(map[string]*CDPState)
 	}
-	state, ok := o.cdps[cdpId]
-	if !ok {
-		return nil, false
+	spent := make([]*CDPState, 0)
+	spentIds := make(map[string]struct{})
+	for _, input := range transactionInputs(txEvt) {
+		cdpId := parser.CDPIdForOutput(input.Id().String(), input.Index())
+		if _, seen := spentIds[cdpId]; seen {
+			continue
+		}
+		state, ok := o.cdps[cdpId]
+		if !ok {
+			continue
+		}
+		spent = append(spent, state)
+		spentIds[cdpId] = struct{}{}
 	}
-	delete(o.cdps, cdpId)
-	return state, true
+	if len(spent) == 0 && len(produced) == 0 {
+		return nil
+	}
+	if o.storage == nil {
+		return errors.New("oracle storage is required for CDP transaction")
+	}
+	applied, err := o.storage.ApplyCDPTransaction(cdpUndoRecord{
+		Network:         network,
+		Protocol:        parser.Protocol(),
+		TransactionHash: ctx.TransactionHash,
+		TransactionIdx:  ctx.TransactionIdx,
+		Slot:            ctx.SlotNumber,
+		Spent:           spent,
+	}, produced)
+	if err != nil {
+		return fmt.Errorf("failed to persist CDP transaction: %w", err)
+	}
+	if !applied {
+		return nil
+	}
+	for _, state := range spent {
+		delete(o.cdps, state.CDPId)
+	}
+	for _, state := range produced {
+		o.cdps[state.CDPId] = state
+	}
+	return nil
+}
+
+// hasCDPNFT reports whether the output carries the profile's per-position
+// pointer NFT: a single token of quantity one, with an empty asset name,
+// under the declared policy. A profile that declares no policy accepts any
+// output at a CDP address.
+func (o *Oracle) hasCDPNFT(output ledger.TransactionOutput) bool {
+	if o.cdpNFTPolicy == nil {
+		return true
+	}
+	assets := output.Assets()
+	if assets == nil {
+		return false
+	}
+	amount := assets.Asset(*o.cdpNFTPolicy, nil)
+	return amount != nil && amount.Cmp(big.NewInt(1)) == 0
 }
 
 // handleOrderTransaction applies one confirmed transaction to the tracked
@@ -828,13 +855,13 @@ func (o *Oracle) isSyntheticsProfile() bool {
 }
 
 func transactionInputs(txEvt event.TransactionEvent) []ledger.TransactionInput {
-	if len(txEvt.Inputs) > 0 {
-		return txEvt.Inputs
+	// Transaction.Consumed() honours phase-2 validity: an invalid transaction
+	// consumes only its collateral. TransactionEvent.Inputs lists the regular
+	// inputs regardless of validity, so it is only a fallback.
+	if txEvt.Transaction != nil {
+		return txEvt.Transaction.Consumed()
 	}
-	if txEvt.Transaction == nil {
-		return nil
-	}
-	return txEvt.Transaction.Consumed()
+	return txEvt.Inputs
 }
 
 func producedUTXOs(
@@ -866,6 +893,22 @@ func (o *Oracle) handleRollback(evt event.RollbackEvent) error {
 		"blockHash", evt.BlockHash,
 	)
 	firstInvalidSlot := firstRolledBackSlot(evt.SlotNumber)
+	network := config.GetConfig().Network
+	protocol := o.protocol()
+
+	var errs []error
+	if o.storage != nil {
+		pendingSlot, err := o.storage.beginRollback(
+			network,
+			protocol,
+			firstInvalidSlot,
+		)
+		if err != nil {
+			errs = append(errs, err)
+		} else {
+			firstInvalidSlot = pendingSlot
+		}
+	}
 
 	// Collect pool IDs to invalidate (states after the rollback slot)
 	o.poolsMu.Lock()
@@ -882,23 +925,10 @@ func (o *Oracle) handleRollback(evt event.RollbackEvent) error {
 	}
 	o.poolsMu.Unlock()
 
-	o.cdpsMu.Lock()
-	var cdpsToDelete []*CDPState
-	for _, state := range o.cdps {
-		if state.Slot >= firstInvalidSlot {
-			cdpsToDelete = append(cdpsToDelete, state)
-		}
-	}
-	for _, state := range cdpsToDelete {
-		delete(o.cdps, state.CDPId)
-	}
-	o.cdpsMu.Unlock()
-
 	// The durable rollback runs first, and runs whether or not this oracle
 	// tracks activity in memory. Dropping the reorged swaps from memory while
 	// they survive on disk would let a restart restore and count them again,
 	// and persisted swaps have to be removed even when no tracker is attached.
-	var errs []error
 	activityRolledBack := true
 	if o.storage != nil {
 		if err := o.storage.RollbackActivity(firstInvalidSlot); err != nil {
@@ -947,36 +977,23 @@ func (o *Oracle) handleRollback(evt event.RollbackEvent) error {
 			)
 		}
 	}
-	for _, state := range cdpsToDelete {
-		if err := o.storage.DeleteCDPState(
-			state.Network,
-			state.Protocol,
-			state.CDPId,
-		); err != nil {
-			logger.Error(
-				"failed to delete rolled-back CDP state",
-				"error", err,
-				"cdpId", state.CDPId,
-				"slot", state.Slot,
-			)
-			errs = append(
-				errs,
-				fmt.Errorf("delete rolled-back CDP %s: %w", state.CDPId, err),
-			)
+	if parser, ok := o.parser.(CDPParser); ok && o.isSyntheticsProfile() {
+		states, err := o.storage.RollbackCDPStates(
+			network,
+			parser.Protocol(),
+			firstInvalidSlot,
+		)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("rollback CDP states: %w", err))
 		} else {
-			logger.Info(
-				"invalidated CDP state due to rollback",
-				"cdpId", state.CDPId,
-				"slot", state.Slot,
-				"rollbackSlot", evt.SlotNumber,
-			)
+			o.replaceCDPStates(network, parser.Protocol(), states)
 		}
 	}
 
 	if parser, ok := o.parser.(OrderParser); ok && o.isOrderbookProfile() {
 		for {
 			changes, done, err := o.storage.RollbackOrderStates(
-				config.GetConfig().Network,
+				network,
 				parser.Protocol(),
 				firstInvalidSlot,
 			)
@@ -988,6 +1005,18 @@ func (o *Oracle) handleRollback(evt event.RollbackEvent) error {
 			if done {
 				break
 			}
+		}
+	}
+
+	// The marker stays when any step failed, so the next start completes the
+	// rollback before loading state.
+	if len(errs) == 0 && o.storage != nil {
+		if err := o.storage.completeRollback(
+			network,
+			protocol,
+			firstInvalidSlot,
+		); err != nil {
+			errs = append(errs, err)
 		}
 	}
 
@@ -1042,12 +1071,113 @@ func firstRolledBackSlot(slot uint64) uint64 {
 
 // isPoolAddress checks if an address is a monitored pool address
 func (o *Oracle) isPoolAddress(addr string) bool {
-	_, ok := o.poolAddresses[addr]
+	if _, ok := o.poolAddresses[addr]; ok {
+		return true
+	}
+	if len(o.cdpPaymentCredentials) == 0 {
+		return false
+	}
+	parsed, err := ledger_common.NewAddress(addr)
+	if err != nil {
+		return false
+	}
+	if parsed.Type()&ledger_common.AddressTypeScriptBit == 0 {
+		return false
+	}
+	_, ok := o.cdpPaymentCredentials[parsed.PaymentKeyHash().String()]
 	return ok
 }
 
-// loadPersistedStates loads oracle states from storage.
+func (o *Oracle) replaceCDPStates(
+	network string,
+	protocol string,
+	states []*CDPState,
+) {
+	o.cdpsMu.Lock()
+	defer o.cdpsMu.Unlock()
+	for id, state := range o.cdps {
+		if state.Network == network && state.Protocol == protocol {
+			delete(o.cdps, id)
+		}
+	}
+	for _, state := range states {
+		o.cdps[state.CDPId] = state
+	}
+}
+
+func (o *Oracle) protocol() string {
+	if o.parser == nil {
+		return ""
+	}
+	return o.parser.Protocol()
+}
+
+// resumePendingRollback completes a rollback that was recorded but did not
+// finish. Chain sync resumes from the rollback point and never redelivers the
+// rollback, so without this the reorged states would be loaded as confirmed.
+func (o *Oracle) resumePendingRollback() error {
+	network := config.GetConfig().Network
+	protocol := o.protocol()
+	firstInvalidSlot, ok, err := o.storage.pendingRollback(network, protocol)
+	if err != nil || !ok {
+		return err
+	}
+	logging.GetLogger().Warn(
+		"completing interrupted oracle rollback",
+		"firstInvalidSlot", firstInvalidSlot,
+	)
+	if err := o.storage.RollbackActivity(firstInvalidSlot); err != nil {
+		return fmt.Errorf("rollback pool activity: %w", err)
+	}
+	if err := o.storage.deletePoolStatesFromSlot(
+		network,
+		protocol,
+		firstInvalidSlot,
+	); err != nil {
+		return err
+	}
+	if parser, ok := o.parser.(CDPParser); ok && o.isSyntheticsProfile() {
+		if _, err := o.storage.RollbackCDPStates(
+			network,
+			parser.Protocol(),
+			firstInvalidSlot,
+		); err != nil {
+			return fmt.Errorf("rollback CDP states: %w", err)
+		}
+	}
+	if parser, ok := o.parser.(OrderParser); ok && o.isOrderbookProfile() {
+		// Order states written before the slot index existed are only
+		// reachable by rollback once indexed.
+		orderStates, err := o.storage.LoadAllOrderStates()
+		if err != nil {
+			return fmt.Errorf("load order states: %w", err)
+		}
+		if err := o.storage.ensureOrderStateIndexes(orderStates); err != nil {
+			return err
+		}
+		for {
+			_, done, err := o.storage.RollbackOrderStates(
+				network,
+				parser.Protocol(),
+				firstInvalidSlot,
+			)
+			if err != nil {
+				return fmt.Errorf("rollback order states: %w", err)
+			}
+			if done {
+				break
+			}
+		}
+	}
+	return o.storage.completeRollback(network, protocol, firstInvalidSlot)
+}
+
+// loadPersistedStates loads oracle states from storage, first completing any
+// interrupted rollback.
 func (o *Oracle) loadPersistedStates() error {
+	if err := o.resumePendingRollback(); err != nil {
+		return fmt.Errorf("complete interrupted rollback: %w", err)
+	}
 	states, err := o.storage.LoadAllPoolStates()
 	if err != nil {
 		return err
@@ -1065,6 +1195,11 @@ func (o *Oracle) loadPersistedStates() error {
 			return err
 		}
 	}
+	protocol := ""
+	if o.parser != nil {
+		protocol = o.parser.Protocol()
+	}
+
 	activityState, err := o.storage.LoadActivityState()
 	if err != nil {
 		return err
@@ -1087,8 +1222,13 @@ func (o *Oracle) loadPersistedStates() error {
 	if o.pools == nil {
 		o.pools = make(map[string]*PoolState)
 	}
+	loadedPools := make([]*PoolState, 0, len(states))
 	for _, state := range states {
+		if protocol != "" && state.Protocol != protocol {
+			continue
+		}
 		o.pools[state.PoolId] = state
+		loadedPools = append(loadedPools, state)
 	}
 	o.poolsMu.Unlock()
 
@@ -1096,8 +1236,13 @@ func (o *Oracle) loadPersistedStates() error {
 	if o.cdps == nil {
 		o.cdps = make(map[string]*CDPState)
 	}
+	loadedCDPs := 0
 	for _, state := range cdpStates {
+		if !o.isSyntheticsProfile() || state.Protocol != protocol {
+			continue
+		}
 		o.cdps[state.CDPId] = state
+		loadedCDPs++
 	}
 	o.cdpsMu.Unlock()
 
@@ -1118,15 +1263,15 @@ func (o *Oracle) loadPersistedStates() error {
 	if o.mempoolMgr == nil {
 		o.mempoolMgr = NewMempoolStateManager()
 	}
-	for _, state := range states {
+	for _, state := range loadedPools {
 		o.mempoolMgr.UpdateConfirmedState(state.PoolId, state)
 	}
 
 	logger := logging.GetLogger()
 	logger.Info(
 		"loaded persisted oracle states",
-		"pools", len(states),
-		"cdps", len(cdpStates),
+		"pools", len(loadedPools),
+		"cdps", loadedCDPs,
 		"orders", len(orderStates),
 		"swaps", len(activityState.Swaps),
 	)

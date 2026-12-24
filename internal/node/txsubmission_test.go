@@ -1,7 +1,9 @@
 package node
 
 import (
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -258,11 +260,18 @@ func TestObservedReplayDoesNotRefreshOwnedTransaction(t *testing.T) {
 }
 
 func TestMempoolLifecycleCallbacksPreserveCausalOrder(t *testing.T) {
+	synctest.Test(t, testMempoolLifecycleCallbacksPreserveCausalOrder)
+}
+
+func testMempoolLifecycleCallbacksPreserveCausalOrder(t *testing.T) {
 	mempool := &txsubmissionMempool{
 		Transactions: make(map[string]*TxsubmissionMempoolTransaction),
 	}
 	addEntered := make(chan struct{})
 	releaseAdd := make(chan struct{})
+	addOnce := sync.Once{}
+	closeReleaseAdd := func() { addOnce.Do(func() { close(releaseAdd) }) }
+	defer closeReleaseAdd()
 	removed := make(chan struct{})
 	mempool.AddNewTransactionFunc(func(TxsubmissionMempoolTransaction) error {
 		close(addEntered)
@@ -291,19 +300,27 @@ func TestMempoolLifecycleCallbacksPreserveCausalOrder(t *testing.T) {
 		)
 		close(removeDone)
 	}()
+	// Wait returns once every goroutine is durably blocked: the add callback
+	// on releaseAdd and the removal on its queued event. Anything the removal
+	// could have signalled by now has been signalled.
+	synctest.Wait()
 	select {
 	case <-removed:
 		t.Fatal("removal callback overtook the blocked add callback")
 	case <-removeDone:
 		t.Fatal("removal returned before ordered callbacks completed")
-	case <-time.After(100 * time.Millisecond):
+	default:
 	}
-	close(releaseAdd)
+	closeReleaseAdd()
 	waitMempoolCallback(t, removed, "ordered removal")
 	waitMempoolCallback(t, removeDone, "removal completion")
 }
 
 func TestExpiredGenerationFinishesBeforeSameHashReadd(t *testing.T) {
+	synctest.Test(t, testExpiredGenerationFinishesBeforeSameHashReadd)
+}
+
+func testExpiredGenerationFinishesBeforeSameHashReadd(t *testing.T) {
 	mempool := &txsubmissionMempool{
 		Transactions: map[string]*TxsubmissionMempoolTransaction{
 			"same-hash": {
@@ -315,6 +332,9 @@ func TestExpiredGenerationFinishesBeforeSameHashReadd(t *testing.T) {
 	}
 	removalEntered := make(chan struct{})
 	releaseRemoval := make(chan struct{})
+	removalOnce := sync.Once{}
+	closeReleaseRemoval := func() { removalOnce.Do(func() { close(releaseRemoval) }) }
+	defer closeReleaseRemoval()
 	added := make(chan struct{})
 	mempool.AddRemovedTransactionFunc(func(
 		TxsubmissionMempoolTransaction,
@@ -336,12 +356,15 @@ func TestExpiredGenerationFinishesBeforeSameHashReadd(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("re-add transaction: %v", err)
 	}
+	// The removal callback is held on releaseRemoval; once everything is
+	// durably blocked, an overtaking add callback would already have run.
+	synctest.Wait()
 	select {
 	case <-added:
 		t.Fatal("new generation callback overtook old generation removal")
-	case <-time.After(100 * time.Millisecond):
+	default:
 	}
-	close(releaseRemoval)
+	closeReleaseRemoval()
 	waitMempoolCallback(t, added, "new generation add")
 }
 
@@ -370,20 +393,30 @@ func TestMempoolCallbackCanEnqueueTransaction(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("add first transaction: %v", err)
 	}
-	if got := waitMempoolCallback(t, callbacks, "first add"); got != "first" {
-		t.Fatalf("first callback = %q", got)
+	// The nested add drains on its own queue, so either report may arrive
+	// first.
+	got := map[string]int{}
+	for _, name := range []string{"first add", "nested add"} {
+		got[waitMempoolCallback(t, callbacks, name)]++
 	}
-	if got := waitMempoolCallback(t, callbacks, "nested add"); got != "second" {
-		t.Fatalf("second callback = %q", got)
+	if len(got) != 2 || got["first"] != 1 || got["second"] != 1 {
+		t.Fatalf("callback reports = %v, want first and second once each", got)
 	}
 }
 
 func TestSynchronousOwnedAddWaitsForReservationCallback(t *testing.T) {
+	synctest.Test(t, testSynchronousOwnedAddWaitsForReservationCallback)
+}
+
+func testSynchronousOwnedAddWaitsForReservationCallback(t *testing.T) {
 	mempool := &txsubmissionMempool{
 		Transactions: make(map[string]*TxsubmissionMempoolTransaction),
 	}
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	releaseOnce := sync.Once{}
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+	defer closeRelease()
 	mempool.AddNewTransactionFunc(func(TxsubmissionMempoolTransaction) error {
 		close(entered)
 		<-release
@@ -402,23 +435,31 @@ func TestSynchronousOwnedAddWaitsForReservationCallback(t *testing.T) {
 		done <- err
 	}()
 	<-entered
+	synctest.Wait()
 	select {
 	case err := <-done:
 		t.Fatalf("owned add returned before reservation callback: %v", err)
 	default:
 	}
-	close(release)
+	closeRelease()
 	if err := waitMempoolCallback(t, done, "synchronous owned add"); err != nil {
 		t.Fatalf("synchronous owned add: %v", err)
 	}
 }
 
 func TestDuplicateOwnedAddWaitsAndDoesNotReadmit(t *testing.T) {
+	synctest.Test(t, testDuplicateOwnedAddWaitsAndDoesNotReadmit)
+}
+
+func testDuplicateOwnedAddWaitsAndDoesNotReadmit(t *testing.T) {
 	mempool := &txsubmissionMempool{
 		Transactions: make(map[string]*TxsubmissionMempoolTransaction),
 	}
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	releaseOnce := sync.Once{}
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+	defer closeRelease()
 	mempool.AddNewTransactionFunc(func(TxsubmissionMempoolTransaction) error {
 		close(entered)
 		<-release
@@ -444,12 +485,13 @@ func TestDuplicateOwnedAddWaitsAndDoesNotReadmit(t *testing.T) {
 		added, _, err := mempool.addTransactionWithWait(tx, true)
 		second <- result{added: added, err: err}
 	}()
+	synctest.Wait()
 	select {
 	case got := <-second:
 		t.Fatalf("duplicate add returned before first callback: %+v", got)
-	case <-time.After(50 * time.Millisecond):
+	default:
 	}
-	close(release)
+	closeRelease()
 	firstResult := waitMempoolCallback(t, first, "first owned add")
 	secondResult := waitMempoolCallback(t, second, "duplicate owned add")
 	if firstResult.err != nil || !firstResult.added {
