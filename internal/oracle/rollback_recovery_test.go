@@ -21,6 +21,7 @@ import (
 	"github.com/blinklabs-io/adder/event"
 	"github.com/blinklabs-io/gouroboros/ledger"
 	"github.com/blinklabs-io/shai/dex/butane"
+	"github.com/blinklabs-io/shai/dex/geniusyield"
 	"github.com/blinklabs-io/shai/internal/config"
 )
 
@@ -198,6 +199,73 @@ func TestOracleSuccessfulRollbackClearsMarker(t *testing.T) {
 	// A marker left behind would roll back states synced after this rollback
 	// on the next start.
 	if _, pending, err := o.storage.pendingRollback("mainnet", "butane"); err != nil || pending {
+		t.Fatalf("expected no pending rollback: pending=%v err=%v", pending, err)
+	}
+}
+
+func TestGeniusYieldInterruptedRollbackCompletesOnRestart(t *testing.T) {
+	t.Parallel()
+
+	profile := config.Profiles["mainnet"]["geniusyield-orderbook"]
+	storage := newTestOracleStorage(t)
+	o := New(nil, &profile, NewGeniusYieldParser())
+	o.storage = storage
+
+	tx := loadMainnetOrderTx(t)
+	if err := o.HandleChainsyncEvent(mainnetOrderEvent(t, tx)); err != nil {
+		t.Fatalf("HandleChainsyncEvent returned error: %v", err)
+	}
+	orderId := geniusyield.GenerateOrderId(
+		orderNFTName(t, tx.Produced()[0].Output),
+	)
+
+	replacementHash := strings.Repeat("e", 64)
+	replacement := event.NewTransactionEventFromTx(tx, false)
+	replacement.BlockHash = strings.Repeat("f", 64)
+	replacement.Transaction = nil
+	replacement.Inputs = []ledger.TransactionInput{
+		mustTestInput(t, mainnetOrderTxHash, 0),
+	}
+	if err := o.HandleChainsyncEvent(event.Event{
+		Context: event.TransactionContext{
+			TransactionHash: replacementHash,
+			SlotNumber:      mainnetOrderSlot + 1,
+		},
+		Payload: replacement,
+	}); err != nil {
+		t.Fatalf("replacement HandleChainsyncEvent returned error: %v", err)
+	}
+
+	// A crash right after the rollback was recorded: the replacement order is
+	// still current when the node restarts.
+	if _, err := storage.beginRollback(
+		"mainnet",
+		"geniusyield",
+		firstRolledBackSlot(mainnetOrderSlot),
+	); err != nil {
+		t.Fatalf("failed to record rollback: %v", err)
+	}
+
+	restarted := New(nil, &profile, NewGeniusYieldParser())
+	restarted.storage = storage
+	if err := restarted.loadPersistedStates(); err != nil {
+		t.Fatalf("failed to load state after interrupted rollback: %v", err)
+	}
+	restored, ok := restarted.GetOrderState(orderId)
+	if !ok || restored == nil {
+		t.Fatalf("expected restart to restore order %s", orderId)
+	}
+	if restored.TxHash != mainnetOrderTxHash {
+		t.Fatalf(
+			"restored transaction = %s, want %s",
+			restored.TxHash,
+			mainnetOrderTxHash,
+		)
+	}
+	if _, pending, err := storage.pendingRollback(
+		"mainnet",
+		"geniusyield",
+	); err != nil || pending {
 		t.Fatalf("expected no pending rollback: pending=%v err=%v", pending, err)
 	}
 }

@@ -267,7 +267,7 @@ func (s *Storage) RemoveUtxo(
 		if err := txn.Delete([]byte(utxoAddressKey)); err != nil {
 			return err
 		}
-		return nil
+		return txn.Delete([]byte(utxoKey + "_datum"))
 	})
 	if err != nil {
 		return err
@@ -320,6 +320,35 @@ func (s *Storage) GetUtxoById(utxoId string) ([]byte, error) {
 			ret = append([]byte{}, v...)
 			return nil
 		})
+		return err
+	})
+	return ret, err
+}
+
+// AddUtxoDatum stores the datum of a UTxO whose output carries only the datum
+// hash. RemoveUtxo deletes it with the UTxO.
+func (s *Storage) AddUtxoDatum(
+	txId string,
+	txOutIdx uint32,
+	datumCbor []byte,
+) error {
+	key := fmt.Sprintf("utxo_%s.%d_datum", txId, txOutIdx)
+	return s.db.Update(func(txn *badger.Txn) error {
+		return txn.Set([]byte(key), datumCbor)
+	})
+}
+
+// GetUtxoDatum returns the datum stored by AddUtxoDatum for a UTxO ID of the
+// form "<txId>.<index>".
+func (s *Storage) GetUtxoDatum(utxoId string) ([]byte, error) {
+	var ret []byte
+	key := "utxo_" + utxoId + "_datum"
+	err := s.db.View(func(txn *badger.Txn) error {
+		item, err := txn.Get([]byte(key))
+		if err != nil {
+			return err
+		}
+		ret, err = item.ValueCopy(nil)
 		return err
 	})
 	return ret, err
