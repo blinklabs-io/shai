@@ -21,8 +21,8 @@ github.com/blinklabs-io/adder v0.50.4 h1:8qPggccNPkQ9ZmiZ0cooExjC26tFaV/ZnpwtD18
 github.com/blinklabs-io/adder v0.50.4/go.mod h1:Ovb3EEG80687/1xBT19FmkhMXe+16val9aG/IqZJCmA=
 github.com/blinklabs-io/bursa v0.32.0 h1:9wYcN99LeAJcctOpt9eTxFjPujGqnAFq4KfIPXCkG1c=
 github.com/blinklabs-io/bursa v0.32.0/go.mod h1:Jp56FtYfrvXw2RjWkOVd2H2KmsTdFvRW0WYkbS1Ynok=
-github.com/blinklabs-io/dingo v0.102.0 h1:bHDbv3BgmCykyK85EtsZy08uhaO8j3HJNOaj4fvamJk=
-github.com/blinklabs-io/dingo v0.102.0/go.mod h1:ZJtQAQLi81+C0i5164oX+nejAOn0shvjG6Cb1wxYM3Q=
+github.com/blinklabs-io/dingo v0.103.0 h1:KrsJX5losJY27fPHvgTzbeoNhiUBmQavHCbCEXgTdl8=
+github.com/blinklabs-io/dingo v0.103.0/go.mod h1:ZJtQAQLi81+C0i5164oX+nejAOn0shvjG6Cb1wxYM3Q=
 github.com/blinklabs-io/go-bip39 v0.2.1 h1:kE44ZAhBJ75ITHFpKT+LS+Sg4iXwo2xENRdW+y2/sLo=
 github.com/blinklabs-io/go-bip39 v0.2.1/go.mod h1:QvidBC8rXEWuylfpTNA2WbbeIDJmYvq9D6xdjFmK/Io=
 github.com/blinklabs-io/gouroboros v0.229.0 h1:zG/e2KRfgoU67+lriV5srbyPA2g7hu/swGfvINxlqgw=
