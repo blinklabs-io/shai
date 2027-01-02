@@ -7,7 +7,7 @@ require (
 	github.com/blinklabs-io/adder v0.50.4
 	github.com/blinklabs-io/bursa v0.32.0
 	github.com/blinklabs-io/dingo v0.103.0
-	github.com/blinklabs-io/gouroboros v0.229.0
+	github.com/blinklabs-io/gouroboros v0.234.2
 	github.com/blinklabs-io/ouroboros-mock v0.22.1
 	github.com/dgraph-io/badger/v4 v4.9.6
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
@@ -78,7 +78,7 @@ require (
 	github.com/prometheus/common v0.74.0 // indirect
 	github.com/prometheus/procfs v0.23.0 // indirect
 	github.com/spf13/pflag v1.1.0 // indirect
-	github.com/utxorpc/go-codegen v0.19.2 // indirect
+	github.com/utxorpc/go-codegen v0.20.0-dev.1 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/otel v1.48.0 // indirect
