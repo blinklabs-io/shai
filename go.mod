@@ -4,10 +4,10 @@ go 1.26.12
 
 require (
 	github.com/Salvionied/apollo/v2 v2.2.1
-	github.com/blinklabs-io/adder v0.50.4
+	github.com/blinklabs-io/adder v0.51.0
 	github.com/blinklabs-io/bursa v0.32.0
 	github.com/blinklabs-io/dingo v0.103.0
-	github.com/blinklabs-io/gouroboros v0.229.0
+	github.com/blinklabs-io/gouroboros v0.230.0
 	github.com/blinklabs-io/ouroboros-mock v0.22.1
 	github.com/dgraph-io/badger/v4 v4.9.6
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
